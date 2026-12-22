@@ -224,6 +224,7 @@ The ISO XSDs and bindings must exist first (`make iso-setup`). Existing helpers 
 from pathlib import Path
 from agentbank_ledger.world import World
 
+
 def make_world(root: Path) -> World:
     world = World.create(root)
     for bank_id, name, email, number in [
@@ -232,9 +233,10 @@ def make_world(root: Path) -> World:
     ]:
         bank = world.bank(bank_id)
         bank.add_customer(name, email)
-        account = bank.add_account(email, "DDA", number)   # returns "bank-b:200000001"
-        bank.deposit(account, 1_000_000, "OPENING")          # $10,000.00
+        account = bank.add_account(email, "DDA", number)  # returns "bank-b:200000001"
+        bank.deposit(account, 1_000_000, "OPENING")  # $10,000.00
     return world
+
 
 # reply = world.bank("bank-b").send_interbank(
 #     "bank-b:200000001", "Landlord Example", "100000001",
@@ -337,18 +339,21 @@ Why this order:
   ```python
   import base64
 
+
   def _b64d(s: str) -> bytes:
       return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
 
   def _b64e(b: bytes) -> str:
       return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
 
+
   raw = bytearray(_b64d(signature))
-  raw[len(raw) // 2] ^= 0x01                      # flip one bit in the middle
+  raw[len(raw) // 2] ^= 0x01  # flip one bit in the middle
   with pytest.raises(jwt.PyJWTError):
       verify_instruction(f"{head}.{payload}.{_b64e(bytes(raw))}", public)
 
-  forged = _b64e(b'{"uetr":"abc","amount_minor":999999}')   # different claims, same signature
+  forged = _b64e(b'{"uetr":"abc","amount_minor":999999}')  # different claims, same signature
   with pytest.raises(jwt.PyJWTError):
       verify_instruction(f"{head}.{forged}.{signature}", public)
   ```
