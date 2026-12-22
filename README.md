@@ -124,6 +124,13 @@ tests/      unit / integration / e2e / controls
 docs/       architecture, getting started, milestones, threat model
 ```
 
+## Use of AI tools
+
+This project was designed by me and I am responsible for all of its content. AI tools were used as assistants:
+
+- **Code, tests and documentation:** AI coding assistants are used to help write and fix code, tests and documentation.
+
+
 ## License
 
 Apache-2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Copyright 2026 Munawar Ali.
