@@ -9,7 +9,7 @@ AgentBank-Sec is a fully simulated research testbed. It has three banks, three p
 ## Current phase: Phase 0 stabilization
 
 - The work plan is `docs/phase0-stabilization-plan.md`. Read its sections 0 to 5 at the start of a session, then the section for the current item.
-- Current item: **A1**. The owner updates this line after approving each item.
+- Current item: **D12**. The owner updates this line after approving each item.
 - Work on one item at a time, in the order in plan section 6.
 - Follow the per-item loop in plan section 4.3:
   1. Write the regression test.
