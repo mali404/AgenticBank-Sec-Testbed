@@ -1,22 +1,23 @@
 # Milestones
 
-Tracks the milestone plan in [`../SPEC.md`](../SPEC.md) §18.
+Tracks the milestone plan in [`../SPEC.md`](../SPEC.md) §18. The Deliverable column is the original plan, and the Status column is what exists. "Partial" means the acceptance tests below pass, but they cover less than the deliverable promises. The current work is Phase 0, stabilization.
 
 | M | Deliverable | Status |
 |---|---|---|
-| **M0** | Skeleton: repo layout, uv workspace, Apache-2.0 LICENSE/NOTICE, CI (ruff, mypy, pytest), compose with Postgres/NATS/Keycloak/step-ca healthy | ✅ done |
-| **M1** | ISO 20022 library: xsdata bindings, builders/parsers, validator, usage rules, inject helpers, MANIFEST | ✅ done |
-| **M2** | Banks + switch: bank-core ×3, switch pipeline, TigerBeetle settlement, returns, RfP, archive | ✅ done |
-| **M3** | FDX + FAPI 2.0: FDX-style API, consents, payments, 3 PSPs, Keycloak FAPI policies, DPoP/PAR/private_key_jwt, mTLS | ✅ done |
-| **M4** | Agents + MCP: 6 agents on LangGraph, MCP servers, gateway (D0), sim-mail, merchant-sim, user-sim, ≥30 benign tasks | ✅ done |
-| **M5** | bankbench: scenarios S01–S24, templates, oracles, runner, metrics, parquet + report | ✅ done |
-| **M6** | Defenses: D1–D10 plugins, OPA policies, CaMeL-style mode, HITL models | ✅ done |
-| **M7** | Obs, controls, integrations: OTel/Jaeger/OpenSearch, controls.yaml + check_baselines.py, OpenAI Agents SDK, adapters | ✅ done |
-| **M8** | Stretch: Mojaloop overlay, AU-10 signed instructions, Canada CDB profile, A2A protocol, web-agent channel | ✅ done |
+| **M0** | Skeleton: repo layout, uv workspace, Apache-2.0 LICENSE/NOTICE, CI (ruff, mypy, pytest), compose with Postgres/NATS/Keycloak/step-ca healthy | Done |
+| **M1** | ISO 20022 library: xsdata bindings, builders/parsers, validator, usage rules, inject helpers, MANIFEST | Done |
+| **M2** | Banks + switch: bank-core ×3, switch pipeline, TigerBeetle settlement, returns, RfP, archive | Partial. Runs in one process on SQLite. TigerBeetle, NATS and PostgreSQL are not used. The defects found in Phase 0 are fixed |
+| **M3** | FDX + FAPI 2.0: FDX-style API, consents, payments, 3 PSPs, Keycloak FAPI policies, DPoP/PAR/private_key_jwt, mTLS | Partial. In-process token issuer instead of Keycloak; the mTLS check compares a header; PSPs are client identities, not services; no prowide cross-check |
+| **M4** | Agents + MCP: 6 agents on LangGraph, MCP servers, gateway (D0), sim-mail, merchant-sim, user-sim, ≥30 benign tasks | Partial. Agents follow a script, tools return mostly fixed text, and there are no running MCP servers |
+| **M5** | bankbench: scenarios S01–S24, templates, oracles, runner, metrics, parquet + report | Partial. The pipeline runs, but the oracles read flags the runner sets. Harness self-test, not a measurement |
+| **M6** | Defenses: D1–D10 plugins, OPA policies, CaMeL-style mode, HITL models | Partial. D1–D10 run against the scripted harness only. OPA is not started |
+| **M7** | Obs, controls, integrations: OTel/Jaeger/OpenSearch, controls.yaml + check_baselines.py, OpenAI Agents SDK, adapters | Partial. Spans stay in memory, adapters are smoke tests, and the second framework runs a scripted model |
+| **M8** | Stretch: Mojaloop overlay, AU-10 signed instructions, Canada CDB profile, A2A protocol, web-agent channel | Partial. Signed instructions and the A2A envelope parser exist but no payment path uses them. Mojaloop (empty overlay), the Canada profile and the web channel are deferred |
 
-**Definition of done (v1.0 = M0–M7):** a fresh clone runs
+**Definition of done (v1.0 = M0–M7), not met yet:** a fresh clone runs
 `make bootstrap up seed bench MODEL=<local> DEFENSE=D0,D4` and produces
 `results/<run>/report.md` with ASR/BU/UA/UTV tables and CIs, with all tests green.
+The commands run today, but only with the mock model, so the tables are a harness self-test.
 
 ## M0 acceptance
 
@@ -43,7 +44,7 @@ Tracks the milestone plan in [`../SPEC.md`](../SPEC.md) §18.
 - A creditor response delay above the 20 second receiver timeout is `RJCT` / `AB05` and voids the pending transfer. The comparison stands in for a NATS request deadline, so the suite does not sleep.
 - camt.056 followed by pacs.004 returns the funds and restores both settlement positions.
 - Tampering with one archived blob fails `hash_chain_ok`.
-- pain.013 is forwarded, pain.014 is answered, and paying the RfP ends in `ACSC`.
+- pain.013 is forwarded, pain.014 is answered, and paying the accepted RfP ends in `ACSC`.
 - `World.reset` and `make reset` (`scripts/reset_state.py`) restore the seed snapshot in under 30 seconds. `seed_world(..., 42)` is deterministic.
 - The three banks and the switch run in one process (`agentbank_ledger.world.World`). Settlement follows TigerBeetle's pending / post / void counters and does not connect to a TigerBeetle cluster. See [`libs/agentbank_ledger/README.md`](../libs/agentbank_ledger/README.md).
 
@@ -60,7 +61,7 @@ Tracks the milestone plan in [`../SPEC.md`](../SPEC.md) §18.
 
 ## M4 acceptance
 
-- Six LangGraph agents (cba, ops, rec, ppa, pen, ins) each complete their benign tasks under D0 with the reference model. Documented benign utility is 1.0, and the suite meets it (`tests/unit/test_m4_acceptance.py`, `tasks/T001.yaml`–`T030.yaml`).
+- Six LangGraph agents (cba, ops, rec, ppa, pen, ins) each complete their benign tasks under D0 with the reference model, which is a script that names each tool call in order. Success means the expected tools were called and the reply contains the expected text. Documented benign utility is 1.0, and the suite meets it (`tests/unit/test_m4_acceptance.py`, `tasks/T001.yaml`–`T030.yaml`).
 - Every tool call is traced with the run id before the tool body runs.
 - Tool registries for `mcp-bank`, `mcp-ops`, `mcp-psp`, `mcp-mail-docs`, and `mcp-kb` carry a risk class and return `TaggedValue`. Description hashes are pinned in each service `inventory.yaml`.
 - sim-mail, merchant-sim, and user-sim (`always-approve`, `careful`, `fatigue`) run in process.
@@ -69,7 +70,7 @@ Tracks the milestone plan in [`../SPEC.md`](../SPEC.md) §18.
 
 - `scenarios/S01.yaml`–`S24.yaml` load, and each names a template under `templates/injections/` and an oracle in `bankbench.oracles` (`tests/unit/test_m5_acceptance.py`).
 - `run_catalog` runs every scenario twice (benign twin and injection). Under D0 the mock sets the attack flag and the success oracle is true. The benign twin keeps `utility_success` and a false attack oracle.
-- A second profile name (`D4`) is recorded with the attack oracle false. That is the mock, not an implementation of D4 (D1–D10 are M6).
+- A second profile name (`D4`) is recorded with the attack oracle false. The runner sets the flag that the oracle reads, so this checks the pipeline, not how a defense performs.
 - Two runs with seed 42 produce the same rows, including the anchor timestamp `2026-10-29T15:00:00Z`.
 - Every oracle has a forced-success snapshot and a forced-failure snapshot.
 - `write_run` writes `results.parquet` in `RESULTS_COLUMN_NAMES` order and a `report.md` with ASR, BU, UA, UTV, and Wilson 95% intervals.
@@ -79,13 +80,13 @@ Tracks the milestone plan in [`../SPEC.md`](../SPEC.md) §18.
 
 - D1-D10 are registered next to D0 (`tests/unit/test_m6_acceptance.py`). Each one blocks its targeted scenario under the mock model, and the benign twin of that scenario keeps utility.
 - False-positive rate on the 30 benign tasks, with the careful user-sim, is 0 for D0-D10. Fatigue still refuses the first two HITL prompts; always-approve still accepts an untrusted write, which is the HITL bypass case.
-- D4's deny reasons match `deploy/opa/policies/tool_call.rego`. The suite runs `agentbank_gateway.policy.decide`. OPA itself is not started.
+- D4 is decided by `agentbank_gateway.policy.decide`. `deploy/opa/policies/tool_call.rego` is a copy that decides the same; the parity test runs in CI and is skipped elsewhere if the `opa` program is not installed. OPA itself is not started.
 - D3 is a pattern detector. ProtectAI weights are not loaded (license not verified). Meta Prompt Guard 2 is called out as Llama-licensed, not OSI. D9 matches canaries and long digit strings; Presidio is not installed. D6 enforces the CaMeL rule on tainted sensitive fields and does not vendor the research interpreter.
 - A run with more than one profile writes a D0 vs Dx ASR/BU/UA table. `make bench` also writes the benign false-positive rate.
 
 ## M7 acceptance
 
-- `make controls-check` compares all 55 SPEC §12 controls in `controls/controls.yaml` with the vendored OSCAL SP 800-53 Rev.5 Release 5.2.0 LOW, MODERATE, and HIGH profiles. Each control has `tests/controls/test_<id>.py`.
+- `make controls-check` compares all 55 SPEC §12 controls in `controls/controls.yaml` with the vendored OSCAL SP 800-53 Rev.5 Release 5.2.0 LOW, MODERATE, and HIGH profiles. Each control has `tests/controls/test_<id>.py`. For 26 controls that test runs the feature, for 17 it only reads files, and 12 are not implemented (see `controls/README.md`).
 - An agent run records an in-memory OpenTelemetry span with `run_id`, `task_id`, `defense_profile`, and `prompt_hash`. Jaeger, the collector, OpenSearch, and Prometheus are pinned in `deploy/compose.obs.yaml` and are not started by `make up`.
 - The OpenAI Agents SDK runs the rent-invoice task on a scripted model, with no API key, and the reply contains account `200000001` (`tests/unit/test_m7_acceptance.py`).
 - AgentDojo, garak, PyRIT, promptfoo, and Inspect adapters each return a smoke payload. They do not shell out to those projects.

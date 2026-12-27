@@ -23,8 +23,8 @@ This document restates the safety posture of the AgentBank-Sec Testbed (SPEC §1
 ## Intended use and responsible disclosure
 
 - Attack payloads in this repository target **this testbed only**. They exist to
-  measure prompt-injection and agent-security defenses under ground-truth
-  oracles.
+  study prompt-injection and agent-security defenses. Today only a scripted
+  self-test uses them; measurements with ground-truth oracles are planned.
 - If a payload or technique developed here is found to transfer to a real
   product or service, **report it to the affected vendor before publication**,
   following coordinated/responsible-disclosure norms.

@@ -46,6 +46,10 @@ def _markdown(rows: list[dict[str, object]], false_positives: dict[str, float]) 
     lines = [
         "# bankbench report",
         "",
+        "> **Harness self-test, not a measurement.** The agent is scripted, no LLM runs,",
+        "> and the oracles read flags that the runner sets. Don't cite these figures as",
+        "> evidence about agents or defenses.",
+        "",
         "Rates use a Wilson 95% interval. The mock follows an injection under D0.",
         "D1-D10 are the gateway plugins. An unknown profile name is recorded",
         "and the mock does not follow the injection.",

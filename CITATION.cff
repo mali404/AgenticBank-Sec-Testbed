@@ -3,11 +3,12 @@ message: "If you use this software, please cite it as below."
 title: "AgentBank-Sec Testbed"
 abstract: >-
   A fully simulated, reproducible US-style open-banking and instant-payments
-  ecosystem for measuring prompt-injection and agent-security attacks and
-  defenses against ground-truth state oracles.
+  ecosystem, built to study prompt-injection and agent-security attacks and
+  defenses. In this version the agents and the benchmark are a scripted
+  self-test. LLM agents and ground-truth oracles are planned.
 type: software
-version: 0.1.0
-date-released: "2026-10-28"
+version: 0.2.0
+date-released: "2026-12-27"
 license: Apache-2.0
 authors:
   - family-names: Ali

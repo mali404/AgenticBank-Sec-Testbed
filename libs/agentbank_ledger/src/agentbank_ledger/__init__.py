@@ -10,6 +10,6 @@ from __future__ import annotations
 
 from .balance import Posting, is_balanced, net_by_account
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["Posting", "is_balanced", "net_by_account"]

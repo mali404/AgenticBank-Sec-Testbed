@@ -1,6 +1,11 @@
 # Architecture
 
-This is a short orientation. The authoritative design is [`../SPEC.md`](../SPEC.md).
+This is a short orientation to the **target** design in [`../SPEC.md`](../SPEC.md).
+
+> **Today** the banks, switch and settlement run in one Python process on SQLite.
+> The PSPs are client identities, and the agents follow a script. PostgreSQL,
+> TigerBeetle, NATS, Keycloak and MCP servers are not used at runtime. The top-level
+> [`README.md`](../README.md) compares what runs today with what is planned.
 
 ## Topology
 

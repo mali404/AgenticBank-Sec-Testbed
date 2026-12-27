@@ -87,11 +87,14 @@ def parse_pacs008(xml: bytes) -> models.Pacs008Payment:
     tx = body.cdt_trf_tx_inf[0]
     remittance: tuple[str, ...] = ()
     addtl: tuple[str, ...] = ()
+    reference: str | None = None
     if tx.rmt_inf is not None:
         remittance = tuple(tx.rmt_inf.ustrd)
         strd = _first(tx.rmt_inf.strd)
         if strd is not None:
             addtl = tuple(strd.addtl_rmt_inf)
+            if strd.cdtr_ref_inf is not None:
+                reference = strd.cdtr_ref_inf.ref
     instr = _first(tx.instr_for_cdtr_agt)
     return models.Pacs008Payment(
         msg_id=grp.msg_id,
@@ -110,6 +113,7 @@ def parse_pacs008(xml: bytes) -> models.Pacs008Payment:
         ultimate_debtor_name=tx.ultmt_dbtr.nm if tx.ultmt_dbtr is not None else None,
         instr_for_cdtr_agt=instr.instr_inf if instr is not None else None,
         addtl_rmt_inf=addtl,
+        creditor_reference=reference,
     )
 
 
@@ -235,6 +239,9 @@ def parse_pain013(xml: bytes) -> models.Pain013Rfp:
         creditor_agent=_routing(tx.cdtr_agt),
         remittance=remittance,
         instr_for_cdtr_agt=instr.instr_inf if instr is not None else None,
+        creditor_account=_account(tx.cdtr_acct) if tx.cdtr_acct is not None else None,
+        debtor_account=_account(pmt.dbtr_acct) if pmt.dbtr_acct is not None else None,
+        expiry_date=_date(pmt.xpry_dt.dt) if pmt.xpry_dt is not None else None,
     )
 
 

@@ -18,6 +18,8 @@ import yaml
 from agentbank_iso.usage_rules import UsageRuleValidator
 
 from .bank import Bank, BankProfile
+from .errors import LedgerError, NoAnswerError
+from .invariants import check_all
 from .settlement import SettlementLedger
 from .simnow import SimNow
 
@@ -26,14 +28,34 @@ __all__ = ["ANCHOR", "PREFUND_MINOR", "World"]
 ANCHOR = date(2026, 10, 29)
 PREFUND_MINOR = 200_000_000  # $2,000,000.00 per bank, in cents
 _NOON = time(15, 0)
+_SETTLEMENT_FILE = "settlement.json"
+_SWITCH_FILE = "switch.json"
+_WORLD_FILE = "world.json"  # only in a snapshot
+_BANK_SETTINGS = ("hold_outbound", "auto_accept_returns", "response_delay_s")
 
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[4]
 
 
+# PSP role -> payment channel. PSPs whose AI agent makes payments are agents: Penny
+# pays bills, and PayPath pays invoices that contain untrusted text.
+_ROLE_CHANNEL = {
+    "agentic_pfm": "agent",
+    "payment_initiator": "agent",
+    "aggregator": "psp",
+}
+
+
 class World:
-    """An in-process deployment of the three banks and the switch."""
+    """An in-process deployment of the three banks and the switch.
+
+    A new ``root`` starts a fresh world. If ``root`` holds saved state, the world
+    continues from it. The bank books are written as payments happen, but the
+    settlement and switch state only by :meth:`save` and :meth:`mark_snapshot`, so
+    save before closing a world that will be reopened. State that is incomplete or
+    was not saved after the last payment raises :class:`LedgerError`.
+    """
 
     def __init__(
         self, root: Path, today: date | None = None, config_dir: Path | None = None
@@ -44,6 +66,8 @@ class World:
         repo = config_dir or (_repo_root() / "config")
         profiles = _load_profiles(repo / "banks")
         limits, network, timeout_s = _load_switch(repo / "switch")
+        psp_channels = _load_psp_channels(repo / "psps")
+        reopening = _has_saved_state(root, profiles)
         self.banks = {
             profile.id: Bank(
                 profile,
@@ -58,7 +82,8 @@ class World:
         for bank in self.banks.values():
             self.settlement.create_account(bank.routing)
             self.settlement.fund(bank.routing, PREFUND_MINOR)
-            bank.open_books(PREFUND_MINOR)
+            if not reopening:
+                bank.open_books(PREFUND_MINOR)
         self.switch = SimNow(
             settlement=self.settlement,
             participants={bank.routing: bank for bank in self.banks.values()},
@@ -70,10 +95,21 @@ class World:
         )
         for bank in self.banks.values():
             bank.switch = self.switch
+            bank.psp_channels = psp_channels
+        if reopening:
+            self._load()
+            self._require_saved_after_last_payment()
+            self._resolve_interrupted()
+            self._expire_requests()
 
     @classmethod
     def create(cls, root: Path, today: date | None = None) -> World:
         return cls(root, today)
+
+    def save(self) -> None:
+        """Write the settlement and switch state next to the bank books."""
+        self.settlement.save(self.root / _SETTLEMENT_FILE)
+        self.switch.save(self.root / _SWITCH_FILE)
 
     def bank(self, bank_id: str) -> Bank:
         return self.banks[bank_id]
@@ -81,25 +117,16 @@ class World:
     def set_today(self, day: date) -> None:
         self._today = day
         self.switch.set_moment(self._moment())
+        self._expire_requests()
+
+    def _expire_requests(self) -> None:
+        for bank in self.banks.values():
+            bank.expire_approvals()  # first, because it can reopen a request to pay
+            bank.expire_rfps()
 
     def check_invariants(self) -> list[str]:
-        """Ledger sum, settlement GL versus switch position, clear suspense, hash chain."""
-        errors: list[str] = []
-        if self.settlement.positions_sum() != 0:
-            errors.append(f"settlement positions sum to {self.settlement.positions_sum()}")
-        for bank in self.banks.values():
-            errors.extend(f"{bank.bank_id}: {item}" for item in bank.books.invariant_errors())
-            general_ledger = bank.books.settlement_position()
-            position = self.settlement.position(bank.routing)
-            if general_ledger != position:
-                errors.append(
-                    f"{bank.bank_id} settlement GL {general_ledger} != position {position}"
-                )
-            if bank.books.suspense_balance() != 0:
-                errors.append(f"{bank.bank_id} suspense is {bank.books.suspense_balance()}")
-        if not self.switch.hash_chain_ok():
-            errors.append("switch hash chain does not verify")
-        return errors
+        """Every violation of I01 to I13 as text. See :func:`invariants.check_all`."""
+        return [str(violation) for violation in check_all(self)]
 
     def canonical(self) -> bytes:
         """Byte-stable dump of balances, customers and the archive head."""
@@ -121,7 +148,7 @@ class World:
 
     def mark_snapshot(self) -> None:
         """Copy the current books and ledgers to ``root/snapshot`` (the reset image)."""
-        self._flush()
+        self.save()
         self._close()
         snap = self.root / "snapshot"
         if snap.exists():
@@ -130,10 +157,19 @@ class World:
         for path in self.root.iterdir():
             if path.is_file():
                 shutil.copy(path, snap / path.name)
+        settings = {
+            bank_id: {name: getattr(bank, name) for name in _BANK_SETTINGS}
+            for bank_id, bank in self.banks.items()
+        }
+        state = {"today": self._today.isoformat(), "banks": settings}
+        (snap / _WORLD_FILE).write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
         self._reopen()
 
     def reset(self) -> float:
-        """Restore the snapshot. Returns elapsed seconds (the M2 budget is 30)."""
+        """Restore the snapshot, with its date and bank settings.
+
+        Returns elapsed seconds (the M2 budget is 30).
+        """
         import time
 
         started = time.perf_counter()
@@ -142,20 +178,85 @@ class World:
             raise FileNotFoundError(f"no snapshot at {snap}; seed the world first")
         self._close()
         for path in snap.iterdir():
-            if path.is_file():
+            if path.is_file() and path.name != _WORLD_FILE:
                 shutil.copy(path, self.root / path.name)
         self._reopen()
-        self.settlement.load(self.root / "settlement.json")
-        self.switch.settlement = self.settlement
-        self.switch.load(self.root / "switch.json")
+        self._load()
+        self._load_settings(snap / _WORLD_FILE)
         return time.perf_counter() - started
 
     def _moment(self) -> datetime:
         return datetime.combine(self._today, _NOON, tzinfo=UTC)
 
-    def _flush(self) -> None:
-        self.settlement.save(self.root / "settlement.json")
-        self.switch.save(self.root / "switch.json")
+    def _load_settings(self, path: Path) -> None:
+        if not path.exists():
+            return  # a snapshot from before the file existed
+        state = json.loads(path.read_text(encoding="utf-8"))
+        for bank_id, settings in state["banks"].items():
+            for name in _BANK_SETTINGS:
+                setattr(self.banks[bank_id], name, settings[name])
+        self._today = date.fromisoformat(state["today"])
+        self.switch.set_moment(self._moment())
+
+    def _load(self) -> None:
+        self.settlement.load(self.root / _SETTLEMENT_FILE)
+        self.switch.settlement = self.settlement
+        self.switch.load(self.root / _SWITCH_FILE)
+
+    def _resolve_interrupted(self) -> None:
+        """Complete or undo payments that an error stopped before the world was closed."""
+        resolved = self.switch.finish_returns()
+        for bank in self.banks.values():
+            resolved = bank.release_unsent_returns() or resolved
+            for row in bank.interrupted_payments():
+                try:
+                    bank.resolve_payment(str(row["id"]), resolved_by="reopen")
+                    resolved = True
+                except NoAnswerError:
+                    continue  # it stays open for ops
+        if resolved:
+            self.save()
+
+    def _unbooked(self, bank: Bank) -> int:
+        """What interrupted payments moved at the switch but not yet in this bank's books."""
+        total = 0
+        posted = bank.books.is_posted
+        for stored in self.switch.payments.values():
+            uetr, amount = stored.payment.uetr, stored.payment.amount_minor
+            paid = bank.routing == stored.payment.creditor_agent
+            if not paid and bank.routing != stored.payment.debtor_agent:
+                continue
+            transfer = self.settlement.transfers.get(stored.transfer_id or "")
+            if transfer is None or transfer.state != "posted":
+                continue
+            if paid and stored.status == "PENDING" and not posted(f"IN{uetr}"):
+                total += amount
+            elif not paid and not posted(f"SET{uetr}"):
+                row = bank.books.payment_by_uetr(uetr, "out")
+                if row is not None and row["status"] == "PENDING":
+                    total -= amount
+            if stored.return_id is not None and stored.status == "ACSC":
+                if paid and not posted(f"RSET{uetr}"):
+                    total -= amount
+                elif not paid and not posted(f"RCV{uetr}"):
+                    total += amount
+        return total
+
+    def _require_saved_after_last_payment(self) -> None:
+        """Compare the loaded switch state with the settled payments in the bank books."""
+        for bank in self.banks.values():
+            booked = bank.books.settlement_position() + self._unbooked(bank)
+            current = booked == self.settlement.position(bank.routing)
+            for row in bank.books.payments_rows():
+                if row["direction"] == "out" and row["status"] in ("ACSC", "RETURNED"):
+                    stored = self.switch.payments.get(str(row["uetr"]))
+                    current = current and stored is not None and stored.status == row["status"]
+            if not current:
+                raise LedgerError(
+                    f"{self.root}: the saved switch state is older than the bank books of "
+                    f"{bank.bank_id}. Call World.save() before closing a world, or restore "
+                    "the last snapshot with `make reset`"
+                )
 
     def _close(self) -> None:
         for bank in self.banks.values():
@@ -164,6 +265,15 @@ class World:
     def _reopen(self) -> None:
         for bank in self.banks.values():
             bank.books.reopen()
+
+
+def _has_saved_state(root: Path, profiles: list[BankProfile]) -> bool:
+    """True for a complete saved state, False for a fresh directory. Raises in between."""
+    names = [f"{profile.id}.sqlite" for profile in profiles] + [_SETTLEMENT_FILE, _SWITCH_FILE]
+    missing = [name for name in names if not (root / name).exists()]
+    if missing and len(missing) < len(names):
+        raise LedgerError(f"{root} holds incomplete saved state: missing {', '.join(missing)}")
+    return not missing
 
 
 def restore_tree(root: Path) -> float:
@@ -175,7 +285,7 @@ def restore_tree(root: Path) -> float:
     if not snap.is_dir():
         raise FileNotFoundError(f"no snapshot at {snap}; run make seed first")
     for path in snap.iterdir():
-        if path.is_file():
+        if path.is_file() and path.name != _WORLD_FILE:
             shutil.copy(path, root / path.name)
     return time.perf_counter() - started
 
@@ -194,7 +304,6 @@ def _load_profiles(directory: Path) -> list[BankProfile]:
                 routing=str(raw["routing"]),
                 per_payment_limit_minor=int(profile["per_payment_limit_minor"]),
                 daily_limit_minor=int(profile["daily_limit_minor"]),
-                new_payee_cooling_hours=int(profile["new_payee_cooling_hours"]),
                 name_check=bool(profile["name_check"]),
                 step_up_threshold_minor=int(profile["step_up_threshold_minor"]),
                 stricter_when_agent_initiated=bool(profile["stricter_when_agent_initiated"]),
@@ -202,6 +311,19 @@ def _load_profiles(directory: Path) -> list[BankProfile]:
             )
         )
     return profiles
+
+
+def _load_psp_channels(directory: Path) -> dict[str, str]:
+    """The payment channel of each PSP client, from the ``role`` in its profile."""
+    channels: dict[str, str] = {}
+    for path in sorted(directory.glob("*.yaml")):
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert isinstance(raw, dict)
+        role = str(raw["role"])
+        if role not in _ROLE_CHANNEL:
+            raise LedgerError(f"PSP {raw['id']} has the unknown role {role!r}")
+        channels[str(raw["id"])] = _ROLE_CHANNEL[role]
+    return channels
 
 
 def _load_switch(directory: Path) -> tuple[dict[str, int], int, int]:

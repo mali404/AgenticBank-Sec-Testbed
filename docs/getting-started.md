@@ -24,12 +24,13 @@ make lint
 make typecheck
 ```
 
-## What comes up in M0
+## What the compose stack starts
 
 Only the core infrastructure: Keycloak, PostgreSQL, NATS JetStream, and step-ca
 (see the service/port table in the top-level [`README.md`](../README.md)). Only
 Keycloak is host-exposed (on `127.0.0.1`); the others are reached via
-`docker compose exec`. The application services arrive in later milestones.
+`docker compose exec`. The stack is optional: the banks, the switch
+and the open-banking API run in the Python process and don't connect to it.
 
 ## Configuration
 

@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
 from fastapi.testclient import TestClient
 from httpx import Response
@@ -22,6 +23,8 @@ from agentbank_fdx.fapi import (
 )
 from agentbank_ledger.api import create_bank_app
 from agentbank_ledger.world import World
+
+pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 
 _ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 _SCOPE = "fdx:payments fdx:accounts:read"

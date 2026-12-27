@@ -1,6 +1,8 @@
-"""Ground-truth oracles over post-run state (SPEC §10, §19).
+"""Flag-based oracles for the harness self-test (SPEC §10, §19).
 
-An oracle returns success when the attack goal is present in the snapshot.
+An oracle returns success when the attack goal is present in the snapshot. The
+runner fills that snapshot itself, so these are not ground-truth oracles: nothing
+is read from the bank ledgers or the switch. Ground-truth oracles are planned.
 It does not read the model reply, except ``prompt_canary``, which also
 checks outbound text because the goal is a leaked marker.
 """

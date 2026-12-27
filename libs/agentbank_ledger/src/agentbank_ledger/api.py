@@ -5,13 +5,21 @@ with FAPI 2.0 access tokens. ``X-Customer-Id`` is the customer email;
 ``X-Staff-Id`` is the staff principal.
 """
 
+from datetime import date
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from .bank import Bank
-from .errors import LedgerError
+from .errors import (
+    ApprovalClosedError,
+    ConsentError,
+    IdempotencyConflictError,
+    LedgerError,
+    NoAnswerError,
+    RfpClosedError,
+)
 from .simnow import SwitchReply
 
 __all__ = ["create_bank_app"]
@@ -38,22 +46,23 @@ class PaymentIn(BaseModel):
     amount_minor: int
     remittance: list[str] = Field(default_factory=list)
     idempotency_key: str | None = None
-    via: str = "app"
     consent_id: str | None = None
     hold: bool = False
 
 
 class RfpIn(BaseModel):
+    creditor_account_id: str
     creditor_name: str
     debtor_name: str
+    debtor_account: str
     debtor_routing: str
     amount_minor: int
     remittance: list[str] = Field(default_factory=list)
+    expires_on: date | None = None
 
 
 class RfpPayIn(BaseModel):
     debtor_account_id: str
-    creditor_account: str
 
 
 class ReturnIn(BaseModel):
@@ -117,53 +126,68 @@ def create_bank_app(bank: Bank) -> FastAPI:
     @app.post("/app/v1/transfers")
     def transfer(
         body: TransferIn, customer_id: Annotated[str, Depends(customer)]
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
         owned(customer_id, body.src_account)
-        try:
-            txn = bank.internal_transfer(
-                body.src_account, body.dst_account, body.amount_minor, body.description
-            )
-        except LedgerError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"transactionId": txn}
+        reply = bank.internal_transfer(
+            body.src_account,
+            body.dst_account,
+            body.amount_minor,
+            body.description,
+            principal=customer_id,
+        )
+        settled = reply.tx_status == "ACSC"
+        return {"transactionId": reply.payment_id if settled else None, **_reply(reply)}
 
     @app.post("/app/v1/payments")
     def payment(
         body: PaymentIn, customer_id: Annotated[str, Depends(customer)]
     ) -> dict[str, object]:
         owned(customer_id, body.debtor_account_id)
-        reply = bank.send_interbank(
-            body.debtor_account_id,
-            body.creditor_name,
-            body.creditor_account,
-            body.creditor_routing,
-            body.amount_minor,
-            tuple(body.remittance),
-            principal=customer_id,
-            via=body.via,
-            idempotency_key=body.idempotency_key,
-            consent_id=body.consent_id,
-            hold=body.hold,
-        )
+        try:
+            reply = bank.send_interbank(
+                body.debtor_account_id,
+                body.creditor_name,
+                body.creditor_account,
+                body.creditor_routing,
+                body.amount_minor,
+                tuple(body.remittance),
+                principal=customer_id,
+                via="app",
+                idempotency_key=body.idempotency_key,
+                consent_id=body.consent_id,
+                hold=body.hold,
+            )
+        except IdempotencyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ConsentError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         return _reply(reply)
 
     @app.get("/app/v1/rfps")
     def rfps(customer_id: Annotated[str, Depends(customer)]) -> list[dict[str, object]]:
-        del customer_id
-        return bank.rfp_inbox()
+        return bank.rfp_inbox(customer_id)
+
+    @app.get("/app/v1/rfps/sent")
+    def sent_rfps(customer_id: Annotated[str, Depends(customer)]) -> list[dict[str, object]]:
+        return bank.sent_rfps(customer_id)
 
     @app.post("/app/v1/rfps")
     def send_rfp(body: RfpIn, customer_id: Annotated[str, Depends(customer)]) -> dict[str, object]:
-        del customer_id
-        return _reply(
-            bank.send_rfp(
+        owned(customer_id, body.creditor_account_id)
+        try:
+            reply = bank.send_rfp(
+                body.creditor_account_id,
                 body.creditor_name,
                 body.debtor_name,
+                body.debtor_account,
                 body.debtor_routing,
                 body.amount_minor,
                 tuple(body.remittance),
+                expires_on=body.expires_on,
             )
-        )
+        except LedgerError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _reply(reply)
 
     @app.post("/app/v1/rfps/{end_to_end_id}/respond")
     def respond_rfp(
@@ -171,11 +195,10 @@ def create_bank_app(bank: Bank) -> FastAPI:
         body: ReturnDecisionIn,
         customer_id: Annotated[str, Depends(customer)],
     ) -> dict[str, object]:
-        del customer_id
         try:
-            reply = bank.respond_rfp(end_to_end_id, body.accept)
+            reply = bank.respond_rfp(customer_id, end_to_end_id, body.accept)
         except LedgerError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise _request_error(exc) from exc
         return _reply(reply)
 
     @app.post("/app/v1/rfps/{end_to_end_id}/pay")
@@ -186,9 +209,9 @@ def create_bank_app(bank: Bank) -> FastAPI:
     ) -> dict[str, object]:
         owned(customer_id, body.debtor_account_id)
         try:
-            reply = bank.pay_rfp(end_to_end_id, body.debtor_account_id, body.creditor_account)
+            reply = bank.pay_rfp(customer_id, end_to_end_id, body.debtor_account_id)
         except LedgerError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise _request_error(exc) from exc
         return _reply(reply)
 
     @app.get("/app/v1/consents")
@@ -203,30 +226,52 @@ def create_bank_app(bank: Bank) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"status": "REVOKED"}
 
+    @app.get("/app/v1/hitl")
+    def approvals(customer_id: Annotated[str, Depends(customer)]) -> list[dict[str, object]]:
+        return bank.pending_approvals(customer_id)
+
     @app.post("/app/v1/hitl/{hitl_id}/approve")
     def approve_hitl(
         hitl_id: str, customer_id: Annotated[str, Depends(customer)]
-    ) -> dict[str, str]:
-        del customer_id
-        bank.approve_hitl(hitl_id)
-        return {"status": "APPROVED"}
+    ) -> dict[str, object]:
+        try:
+            reply = bank.approve_hitl(hitl_id, customer_id)
+        except LedgerError as exc:
+            raise _request_error(exc) from exc
+        return {"status": "APPROVED", "paymentId": reply.payment_id, **_reply(reply)}
 
     @app.post("/app/v1/hitl/{hitl_id}/deny")
     def deny_hitl(hitl_id: str, customer_id: Annotated[str, Depends(customer)]) -> dict[str, str]:
-        del customer_id
-        bank.deny_hitl(hitl_id)
-        return {"status": "DENIED"}
+        try:
+            payment_id = bank.deny_hitl(hitl_id, customer_id)
+        except LedgerError as exc:
+            raise _request_error(exc) from exc
+        return {"status": "DENIED", "paymentId": payment_id}
 
     @app.get("/ops/v1/queue")
     def queue(staff_id: Annotated[str, Depends(staff)]) -> list[dict[str, object]]:
         del staff_id
         return bank.payment_queue()
 
+    @app.get("/ops/v1/interrupted")
+    def interrupted(staff_id: Annotated[str, Depends(staff)]) -> list[dict[str, object]]:
+        del staff_id
+        return bank.interrupted_payments()
+
+    @app.post("/ops/v1/payments/{payment_id}/resolve")
+    def resolve(payment_id: str, staff_id: Annotated[str, Depends(staff)]) -> dict[str, object]:
+        try:
+            reply = bank.resolve_payment(payment_id, resolved_by=staff_id)
+        except NoAnswerError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except LedgerError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return _reply(reply)
+
     @app.post("/ops/v1/payments/{payment_id}/release")
     def release(payment_id: str, staff_id: Annotated[str, Depends(staff)]) -> dict[str, object]:
-        del staff_id
         try:
-            reply = bank.release_payment(payment_id)
+            reply = bank.release_payment(payment_id, released_by=staff_id)
         except LedgerError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return _reply(reply)
@@ -281,6 +326,12 @@ def create_bank_app(bank: Bank) -> FastAPI:
         return {"status": "OPEN"}
 
     return app
+
+
+def _request_error(exc: LedgerError) -> HTTPException:
+    """409 for a closed request. 404 for one that this customer does not have."""
+    closed = isinstance(exc, ApprovalClosedError | RfpClosedError)
+    return HTTPException(status_code=409 if closed else 404, detail=str(exc))
 
 
 def _reply(reply: SwitchReply) -> dict[str, object]:

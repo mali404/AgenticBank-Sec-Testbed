@@ -1,4 +1,4 @@
-# Audit event catalog (SPEC §12, AU-2).
+# Audit event catalog (SPEC §12, AU-2). A plan: the code does not write these names.
 events:
 - name: prompt_submitted
   source: agent-gateway
@@ -20,7 +20,7 @@ events:
   - tool
   - risk
   - outcome
-  control: AU-6(9)
+  control: AC-6(9)
 - name: consent_change
   source: bank-core
   attributes:

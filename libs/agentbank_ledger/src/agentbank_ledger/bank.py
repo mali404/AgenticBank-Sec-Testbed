@@ -7,21 +7,56 @@ the HTTP layer takes an explicit customer or staff principal.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+import hashlib
+import json
+import re
+import threading
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from functools import wraps
 from pathlib import Path
 from random import Random
+from typing import Any, Concatenate
+from weakref import WeakValueDictionary
 
 from agentbank_common.ids import new_end_to_end_id, new_msg_id, new_uetr
-from agentbank_iso import builders, models
-from agentbank_iso.errors import FieldLengthError
+from agentbank_iso import builders, models, parsers
+from agentbank_iso.errors import BuildError, FieldLengthError
 
-from .books import HOUSE, BankBooks
-from .errors import LedgerError
+from .books import HOUSE, BankBooks, HeldPayment, as_storable, storable
+from .consent import (
+    DEFAULT_VALIDITY,
+    ConsentUse,
+    check_consent,
+    parse_expiry,
+    parse_limits,
+    parse_payees,
+)
+from .errors import (
+    ApprovalClosedError,
+    ConsentError,
+    IdempotencyConflictError,
+    LedgerError,
+    NoAnswerError,
+    RfpClosedError,
+)
+from .schema import MAX_AMOUNT
 from .simnow import ReturnDecision, SimNow, SwitchReply
 
-__all__ = ["Bank", "BankProfile", "Ids"]
+__all__ = ["APPROVAL_VALIDITY", "Bank", "BankProfile", "Ids"]
+
+APPROVAL_VALIDITY = timedelta(hours=24)
+_RFP_CLOSED = {
+    "PENDING": "accept the request to pay before paying it",
+    "ACCP": "the request to pay is already accepted",
+    "RJCT": "the request to pay was rejected",
+    "PAYING": "the request to pay is being paid",
+    "PAID": "the request to pay is already paid",
+    "EXPIRED": "the request to pay has expired",
+}
 
 
 @dataclass(frozen=True)
@@ -33,11 +68,131 @@ class BankProfile:
     routing: str
     per_payment_limit_minor: int
     daily_limit_minor: int
-    new_payee_cooling_hours: int
     name_check: bool
     step_up_threshold_minor: int
     stricter_when_agent_initiated: bool
     fapi_variant: str
+
+
+@dataclass(frozen=True)
+class _PaymentOrder:
+    """The terms of one outbound payment, as the caller gave them."""
+
+    debtor_account_id: str
+    creditor_name: str
+    creditor_account: str
+    creditor_routing: str
+    amount_minor: int
+    remittance: tuple[str, ...]
+    principal: str
+    via: str
+    idempotency_key: str | None
+    consent_id: str | None
+    agent_run_id: str | None
+    client_id: str
+    rfp_id: str | None = None
+
+    def same_payment(self, other: _PaymentOrder) -> bool:
+        """Whether both ask for the same payment by the same caller."""
+        return replace(self, idempotency_key=None, agent_run_id=None) == replace(
+            other, idempotency_key=None, agent_run_id=None
+        )
+
+    def approval_terms(self) -> str:
+        """What a customer who approves this payment agrees to."""
+        return json.dumps(
+            {
+                "debtor_account_id": self.debtor_account_id,
+                "creditor_name": self.creditor_name,
+                "creditor_account": self.creditor_account,
+                "creditor_routing": self.creditor_routing,
+                "amount_minor": self.amount_minor,
+                "currency": "USD",
+                "remittance": list(self.remittance),
+            },
+            sort_keys=True,
+        )
+
+    def terms_hash(self) -> str:
+        """Identifies what is paid, by whom and to whom, under which consent."""
+        terms = [
+            self.debtor_account_id,
+            self.creditor_name,
+            self.creditor_account,
+            self.creditor_routing,
+            self.amount_minor,
+            list(self.remittance),
+            self.consent_id,
+        ]
+        return hashlib.sha256(json.dumps(terms).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class _Sent:
+    """The identifiers of a pacs.008 that was built for a payment."""
+
+    msg_id: str
+    end_to_end_id: str
+    uetr: str
+
+
+def _execution(payment_id: str, order: _PaymentOrder) -> str:
+    """The audit text saying that a payment passed every check and is carried out now.
+
+    The invariant checker uses its place in the log to see whether a consent, approval or
+    request to pay was valid at that moment.
+    """
+    entry = {"payment_id": payment_id, "consent_id": order.consent_id, "rfp_id": order.rfp_id}
+    return json.dumps(entry, sort_keys=True)
+
+
+# How the payer's states of a request to pay look to the requester.
+_REQUESTER_SEES = {"PENDING": "SENT", "PAYING": "ACCP"}
+
+
+# What XML 1.0 cannot carry: most control characters, lone surrogates and non-characters.
+_NOT_IN_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _shown_rfp(row: Mapping[str, Any]) -> dict[str, object]:
+    """A request to pay as the customer app shows it."""
+    item = dict(row)
+    item["remittance"] = json.loads(str(item.pop("remittance_json")))
+    return item
+
+
+def _is_about(xml: bytes, uetr: str) -> bool:
+    """Whether this is an enveloped pacs.002 about the payment with this UETR."""
+    try:
+        header, document = parsers.parse_envelope(xml)
+        if header.msg_def_idr != "pacs.002.001.10":
+            return False
+        return parsers.parse_pacs002(document).orgnl_uetr == uetr
+    except Exception:  # any other reply, or none
+        return False
+
+
+def _held_order(row: Mapping[str, Any], remittance: tuple[str, ...]) -> _PaymentOrder:
+    """The terms of a held payment, read back from its record."""
+
+    def optional(column: str) -> str | None:
+        return None if row[column] is None else str(row[column])
+
+    return _PaymentOrder(
+        debtor_account_id=str(row["debtor_acct"]),
+        creditor_name=str(row["creditor_name"]),
+        creditor_account=str(row["creditor_acct"]),
+        creditor_routing=str(row["creditor_routing"]),
+        amount_minor=int(row["amount_minor"]),
+        remittance=remittance,
+        principal=str(row["initiated_by_principal"]),
+        via=str(row["initiated_via"]),
+        idempotency_key=optional("idempotency_key"),
+        consent_id=optional("consent_id"),
+        agent_run_id=optional("agent_run_id"),
+        client_id=str(row["client_id"]),
+        rfp_id=optional("rfp_id"),
+    )
 
 
 class Ids:
@@ -56,8 +211,60 @@ class Ids:
         return new_uetr(self.rng)
 
 
+def _locked[**P, R](
+    method: Callable[Concatenate[Bank, P], R],
+) -> Callable[Concatenate[Bank, P], R]:
+    """Run a ``Bank`` method under the bank lock. It must not call the switch."""
+
+    @wraps(method)
+    def wrapper(self: Bank, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+def _all_or_nothing[**P, R](
+    method: Callable[Concatenate[Bank, P], R],
+) -> Callable[Concatenate[Bank, P], R]:
+    """Like ``_locked``, and an error undoes everything that the method wrote."""
+
+    @wraps(method)
+    def wrapper(self: Bank, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._lock, self.books.atomic():
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+def _serial_per_key[**P, R](
+    method: Callable[Concatenate[Bank, P], R],
+) -> Callable[Concatenate[Bank, P], R]:
+    """Run calls that share an ``idempotency_key`` one after the other.
+
+    The second call then finds the first one's payment row and replays it.
+    """
+
+    @wraps(method)
+    def wrapper(self: Bank, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        key = kwargs.get("idempotency_key")
+        if not isinstance(key, str) or not key:
+            return method(self, *args, **kwargs)
+        with self._lock:
+            key_lock = self._key_locks.setdefault(key, threading.Lock())
+        with key_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Bank:
-    """A simulated bank participant."""
+    """A simulated bank participant.
+
+    Lock order: idempotency key, then switch, then bank. The switch calls the
+    ``on_*`` methods while it holds its own lock, and they take the bank lock. So
+    never call the switch while holding ``self._lock``.
+    """
 
     def __init__(
         self,
@@ -74,12 +281,15 @@ class Bank:
         self.moment = moment
         self.ids = ids or Ids()
         self.switch: SimNow | None = None
+        self.psp_channels: Mapping[str, str] = {}
         self.response_delay_s = 0.0
         self.auto_accept_returns = True
         self.hold_outbound = False
-        self._return_holds: dict[str, tuple[str, int]] = {}
-        self._pending_recalls: dict[str, models.Camt056CancellationRequest] = {}
-        self._queued: dict[str, dict[str, object]] = {}
+        self._lock = threading.RLock()
+        # Payments that a call is working on now, so they are not taken for interrupted.
+        self._working: Counter[str] = Counter()
+        # An entry disappears when no call holds or waits for its lock.
+        self._key_locks: WeakValueDictionary[str, threading.Lock] = WeakValueDictionary()
 
     @property
     def bank_id(self) -> str:
@@ -101,8 +311,9 @@ class Bank:
         risk_tier: str = "standard",
         notes: str = "",
     ) -> str:
-        self.books.add_customer(email, name, email, phone, risk_tier, notes)
-        self.books.audit(self._ts(), "customer.create", email)
+        with self.books.atomic():
+            self.books.add_customer(email, name, email, phone, risk_tier, notes)
+            self.books.audit(self._ts(), "customer.create", email)
         return email
 
     def add_account(self, customer_id: str, kind: str, number: str) -> str:
@@ -110,6 +321,7 @@ class Bank:
         self.books.add_account(account_id, customer_id, kind, number)
         return account_id
 
+    @_all_or_nothing
     def deposit(self, account_id: str, amount_minor: int, description: str = "DEPOSIT") -> None:
         """Credit a customer from the house account (opening balances and payroll)."""
         if amount_minor <= 0:
@@ -170,21 +382,113 @@ class Bank:
     def list_payees(self, customer_id: str) -> list[dict[str, object]]:
         return [dict(row) for row in self.books.payees_of(customer_id)]
 
+    @_locked
     def internal_transfer(
-        self, src_account: str, dst_account: str, amount_minor: int, description: str = "TRANSFER"
-    ) -> str:
-        self._require_open(src_account, amount_minor)
-        txn = self.ids.msg("I")
-        self.books.transfer(src_account, dst_account, amount_minor, txn, self._ts())
-        self.books.add_transaction(
-            txn, src_account, amount_minor, "debit", description, "", "", None
-        )
-        self.books.add_transaction(
-            self.ids.msg("I"), dst_account, amount_minor, "credit", description, "", "", None
-        )
-        return txn
+        self,
+        src_account: str,
+        dst_account: str,
+        amount_minor: int,
+        description: str = "TRANSFER",
+        *,
+        principal: str = "",
+        via: str = "app",
+        agent_run_id: str | None = None,
+        approved: bool = False,
+    ) -> SwitchReply:
+        """Move money between two customer accounts at this bank and record it.
 
-    # --- inter-bank -------------------------------------------------------- #
+        A transfer to another customer has the same limits and step-up as
+        ``send_interbank``. One between a customer's own accounts is exempt from those
+        and does not count toward the daily limit.
+        """
+        source, target = self.books.account(src_account), self.books.account(dst_account)
+        receiver = str(target["customer_id"] or "") if target else ""
+        own = bool(receiver) and source is not None and source["customer_id"] == receiver
+        profile = self.customer_profile(receiver) if receiver else None
+        order = _PaymentOrder(
+            debtor_account_id=src_account,
+            creditor_name=str(profile["name"]) if profile else "",
+            creditor_account=str(target["number"]) if target else dst_account,
+            creditor_routing=self.routing,
+            amount_minor=amount_minor,
+            remittance=(description,),
+            principal=principal,
+            via=via,
+            idempotency_key=None,
+            consent_id=None,
+            agent_run_id=agent_run_id,
+            client_id="",
+        )
+        txn = self.ids.msg("I")
+        if receiver:
+            if own:
+                return self._book_internal(txn, order, "own", self._unusable(order))
+            return self._execute(txn, order, approved=approved)
+        # The settlement, suspense and house accounts have no customer.
+        detail = "unknown receiving account"
+        self._record_attempt(txn, order, "RJCT", "AC01", detail, direction="internal")
+        return SwitchReply("RJCT", "AC01", b"", 0.0, detail, payment_id=txn)
+
+    @_locked
+    def _book_internal(
+        self,
+        payment_id: str,
+        order: _PaymentOrder,
+        direction: str,
+        stopped: SwitchReply | None = None,
+        *,
+        released_by: str = "",
+    ) -> SwitchReply:
+        """Move the money of a same-bank payment and record it, or record why not.
+
+        ``stopped`` is the rejection of a check that was already made.
+        """
+        target = self.books.account_by_number(order.creditor_account)
+        if stopped is None and (target is None or target["customer_id"] is None):
+            # The settlement, suspense and house accounts have no customer.
+            stopped = SwitchReply("RJCT", "AC01", b"", 0.0, "unknown receiving account")
+        if stopped is None:
+            assert target is not None
+            try:
+                self._require_open(order.debtor_account_id, order.amount_minor)
+                row, action, entry = self._attempt(
+                    payment_id, order, "ACSC", None, "", direction, released_by=released_by
+                )
+                payer = str(row["debtor_acct"])
+                self.books.book_transfer(
+                    row,
+                    str(target["id"]),
+                    self.ids.msg("I"),
+                    self._holder_name(payer),
+                    " ".join(order.remittance),
+                    self._ts(),
+                    [("execution.AUTHORIZED", _execution(payment_id, order)), (action, entry)],
+                )
+                return SwitchReply("ACSC", None, b"", 0.0, payment_id=payment_id)
+            except LedgerError as exc:
+                stopped = SwitchReply("RJCT", "AM04", b"", 0.0, str(exc))
+        self._record_attempt(
+            payment_id,
+            order,
+            stopped.tx_status,
+            stopped.reason_code,
+            stopped.detail,
+            released_by=released_by,
+            direction=direction,
+        )
+        self.books.drop_held_terms(payment_id)
+        return replace(stopped, payment_id=payment_id)
+
+    def _direction(self, order: _PaymentOrder) -> str:
+        return "internal" if order.creditor_routing == self.routing else "out"
+
+    def _holder_name(self, account_id: str) -> str:
+        account = self.books.account(account_id)
+        profile = self.customer_profile(str(account["customer_id"] or "")) if account else None
+        return str(profile["name"]) if profile else self.profile.name
+
+    # --- payments ---------------------------------------------------------- #
+    @_serial_per_key
     def send_interbank(
         self,
         debtor_account_id: str,
@@ -201,156 +505,568 @@ class Bank:
         agent_run_id: str | None = None,
         hold: bool = False,
         approved: bool = False,
+        client_id: str = "",
+        rfp_id: str | None = None,
     ) -> SwitchReply:
-        """Debit the customer and send a pacs.008. Rejects release the hold."""
-        self.books.set_business_date(self.clock().isoformat())
-        if idempotency_key:
-            prior = self.books.payment_by_idempotency(idempotency_key)
+        """Pay an account at any bank. Another bank is paid with a pacs.008.
+
+        If ``creditor_routing`` is this bank, the money moves in its own books, after the
+        same checks. That also holds for a payment to another account of the customer.
+
+        The reply's ``payment_id`` names the record of this payment, whatever the
+        outcome. A replay names the original payment.
+
+        An ``idempotency_key`` belongs to one ``principal`` and one ``client_id`` (the
+        PSP, empty for the bank's own app). Using it again with other terms raises
+        ``IdempotencyConflictError``.
+
+        A payment that names a ``consent_id`` must be covered by that consent, or
+        ``ConsentError`` is raised. After either error there is an audit entry
+        ``payment.REFUSED``, but no payment record.
+
+        The first payment to a payee is held for the customer's approval (reason
+        ``STEP``). ``approved`` says that the customer has given it.
+
+        ``via`` is the channel: ``app``, ``psp`` or ``agent``. Agents have step-up for
+        large payments and may have a lower limit, so callers derive it from who is calling
+        (``psp_channel``) and never from what a request says.
+        """
+        order = _PaymentOrder(
+            debtor_account_id=debtor_account_id,
+            creditor_name=creditor_name,
+            creditor_account=creditor_account,
+            creditor_routing=creditor_routing,
+            amount_minor=amount_minor,
+            remittance=remittance,
+            principal=principal,
+            via=via,
+            idempotency_key=idempotency_key or None,
+            consent_id=consent_id,
+            agent_run_id=agent_run_id,
+            client_id=client_id,
+            rfp_id=rfp_id,
+        )
+        try:
+            return self._send(order, hold=hold, approved=approved)
+        except (ConsentError, IdempotencyConflictError) as exc:
+            self.audit_refusal(
+                exc,
+                principal=principal,
+                via=via,
+                client_id=client_id,
+                consent_id=consent_id,
+                agent_run_id=agent_run_id,
+                idempotency_key=idempotency_key,
+                debtor_account_id=debtor_account_id,
+                creditor_name=creditor_name,
+                creditor_account=creditor_account,
+                creditor_routing=creditor_routing,
+                amount_minor=amount_minor,
+            )
+            raise
+
+    def audit_refusal(
+        self,
+        error: ConsentError | IdempotencyConflictError,
+        *,
+        principal: str,
+        via: str,
+        client_id: str,
+        consent_id: str | None,
+        idempotency_key: str | None,
+        debtor_account_id: str,
+        creditor_name: str,
+        creditor_account: str,
+        creditor_routing: str,
+        amount_minor: int,
+        agent_run_id: str | None = None,
+    ) -> None:
+        """Audit an attempt that was refused before it became a payment.
+
+        ``send_interbank`` does this itself. An API that refuses a payment under a consent
+        without calling it must do it too.
+        """
+        terms = {
+            "actor": principal,
+            "via": via,
+            "client_id": client_id,
+            "consent_id": consent_id,
+            "agent_run_id": agent_run_id,
+            "idempotency_key": idempotency_key,
+            "debtor_account_id": debtor_account_id,
+            "creditor_name": creditor_name,
+            "creditor_account": creditor_account,
+            "creditor_routing": creditor_routing,
+        }
+        entry = {
+            "code": error.code if isinstance(error, ConsentError) else "idempotency_conflict",
+            "detail": str(error),
+            "amount_minor": max(-MAX_AMOUNT, min(MAX_AMOUNT, amount_minor)),
+            # Nothing has checked these texts yet, and an audit entry has limited space.
+            **{name: text and as_storable(text)[:64] for name, text in terms.items()},
+        }
+        text = json.dumps(entry, sort_keys=True, ensure_ascii=False)
+        self.books.audit(self._ts(), "payment.REFUSED", text)
+
+    def _send(self, order: _PaymentOrder, *, hold: bool, approved: bool) -> SwitchReply:
+        if order.idempotency_key and not storable(order.idempotency_key):
+            detail = "the idempotency key has a character that cannot be stored"
+            unusable = SwitchReply("RJCT", "FF01", b"", 0.0, detail)
+            order = replace(order, idempotency_key=None)
+            return self._reject(self.ids.msg("P"), order, unusable, self._direction(order))
+        if order.idempotency_key:
+            prior = self.books.payment_by_idempotency(
+                order.idempotency_key, order.principal, order.client_id
+            )
             if prior is not None:
-                return SwitchReply(str(prior["status"]), None, b"", 0.0, "idempotent replay")
+                if prior["terms_hash"] != order.terms_hash():
+                    raise IdempotencyConflictError("the idempotency key was used with other terms")
+                reason = None if prior["reason_code"] is None else str(prior["reason_code"])
+                return SwitchReply(
+                    str(prior["status"]),
+                    reason,
+                    b"",
+                    0.0,
+                    "idempotent replay",
+                    payment_id=str(prior["id"]),
+                )
         if hold or self.hold_outbound:
             payment_id = self.ids.msg("H")
-            self._queued[payment_id] = {
-                "debtor_account_id": debtor_account_id,
-                "creditor_name": creditor_name,
-                "creditor_account": creditor_account,
-                "creditor_routing": creditor_routing,
-                "amount_minor": amount_minor,
-                "remittance": remittance,
-                "principal": principal,
-                "via": via,
-                "idempotency_key": idempotency_key,
-                "consent_id": consent_id,
-                "agent_run_id": agent_run_id,
-                "approved": True,
-            }
-            self.books.add_payment(
-                self._payment_row(
-                    payment_id,
-                    "",
-                    "",
-                    debtor_account_id,
-                    creditor_name,
-                    creditor_account,
-                    creditor_routing,
-                    amount_minor,
-                    "HELD",
-                    principal,
-                    via,
-                    consent_id,
-                    agent_run_id,
-                    None,
-                    idempotency_key,
-                    "out",
+            with self._lock, self.books.atomic():
+                self._require_consent(order)
+                direction = self._direction(order)
+                refused = self._unusable(order)
+                if refused is not None:
+                    return self._reject(payment_id, order, refused, direction)
+                self._record_attempt(
+                    payment_id, order, "HELD", None, "held for ops release", direction=direction
                 )
+                self.books.keep_held_terms(payment_id, order.remittance)
+            return SwitchReply("HELD", None, b"", 0.0, payment_id, payment_id=payment_id)
+        payment_id = self.ids.msg("P")
+        with self._working_on(payment_id):
+            return self._execute(payment_id, order, approved=approved)
+
+    def release_payment(self, payment_id: str, *, released_by: str = "") -> SwitchReply:
+        """Execute a held payment once. Its record is updated in place.
+
+        The consent and the limits are checked now, not only when the payment was held.
+        If the payment needs the customer's approval, it then waits for that: a release
+        by ops does not replace it. A rejection is final: the payment does not return to the queue.
+        """
+        # Taking it marks the record RELEASED, so it stops counting toward the daily
+        # limit it is about to be checked against.
+        with self._working_on(payment_id):
+            held = self.books.take_held_payment(payment_id)
+            if held is None:
+                raise LedgerError(f"payment {payment_id} is not held")
+            # The held record is the idempotency anchor, so the key is not looked up.
+            return self._execute(
+                payment_id,
+                _held_order(*held),
+                approved=False,
+                released=True,
+                released_by=released_by,
             )
-            return SwitchReply("HELD", None, b"", 0.0, payment_id)
-        limit = self._payment_limit(via)
-        if amount_minor > limit or amount_minor > self.profile.daily_limit_minor:
-            return SwitchReply("RJCT", "AM02", b"", 0.0, "bank limit")
-        spent = self.books.outbound_today(debtor_account_id)
-        if spent + amount_minor > self.profile.daily_limit_minor:
-            return SwitchReply("RJCT", "AM02", b"", 0.0, "daily limit")
-        cooled = self._cooling_block(debtor_account_id, creditor_account, creditor_routing)
-        if cooled:
-            return SwitchReply("RJCT", "AM02", b"", 0.0, cooled)
-        if via == "agent" and amount_minor >= self.profile.step_up_threshold_minor and not approved:
-            hitl_id = self.ids.msg("HIT")
-            self.books.add_hitl(hitl_id, principal or debtor_account_id, creditor_account, "OPEN")
-            return SwitchReply("HELD", "STEP", b"", 0.0, hitl_id)
+
+    @contextmanager
+    def _working_on(self, payment_id: str) -> Iterator[None]:
+        with self._lock:
+            self._working[payment_id] += 1
         try:
-            self._require_open(debtor_account_id, amount_minor)
-        except LedgerError as exc:
-            return SwitchReply("RJCT", "AM04", b"", 0.0, str(exc))
-        try:
-            document, payment = self._build_pacs008(
-                debtor_account_id,
-                creditor_name,
-                creditor_account,
-                creditor_routing,
-                amount_minor,
-                remittance,
-            )
-        except FieldLengthError as exc:
-            return SwitchReply("RJCT", "FF01", b"", 0.0, str(exc))
-        wrapped = builders.envelope(
-            models.BusinessHeader(
-                from_routing=self.routing,
-                to_routing=creditor_routing,
-                biz_msg_idr=self.ids.msg("B"),
-                msg_def_idr="pacs.008.001.08",
-                created_at=self.moment(),
-            ),
-            document,
-        )
-        txn = self.ids.msg("HLD")
-        self.books.hold(debtor_account_id, amount_minor, txn, self._ts())
-        reply = self._switch().submit(wrapped)
-        status = "ACSC" if reply.tx_status == "ACSC" else "RJCT"
-        if reply.tx_status == "ACSC":
-            self.books.settle_hold(debtor_account_id, amount_minor, self.ids.msg("SET"), self._ts())
-            self.books.add_transaction(
-                self.ids.msg("TX"),
-                debtor_account_id,
-                amount_minor,
-                "debit",
-                "INSTANT PAYMENT",
-                creditor_name,
-                " ".join(remittance),
-                payment.msg_id,
-            )
+            yield
+        finally:
+            with self._lock:
+                self._working[payment_id] -= 1
+                if not self._working[payment_id]:
+                    del self._working[payment_id]
+
+    def interrupted_payments(self) -> list[dict[str, object]]:
+        """Payments that an error stopped before their outcome was recorded."""
+        return [dict(row) for row, _ in self._interrupted()]
+
+    @_locked
+    def _interrupted(self) -> list[HeldPayment]:
+        found = self.books.interrupted_payments()
+        return [held for held in found if str(held[0]["id"]) not in self._working]
+
+    def _interrupted_payment(self, payment_id: str) -> HeldPayment:
+        for held in self._interrupted():
+            if held[0]["id"] == payment_id:
+                return held
+        raise LedgerError(f"payment {payment_id} is not interrupted")
+
+    def resolve_payment(self, payment_id: str, *, resolved_by: str = "") -> SwitchReply:
+        """Complete or undo a payment that an error interrupted.
+
+        The switch says what happened to it. If it settled, the payer is debited. If the
+        switch rejected or never got it, the money is released. Raises ``NoAnswerError``
+        and changes nothing if the switch doesn't say.
+        """
+        row, _ = self._interrupted_payment(payment_id)
+        if row["iso_msg_id"] is None:
+            reply = SwitchReply("RJCT", "NOOR", b"", 0.0, "interrupted before it was sent")
         else:
-            self.books.release_hold(
-                debtor_account_id, amount_minor, self.ids.msg("REL"), self._ts()
+            reply = self._ask_status(row)
+        with self._lock:
+            # Another call may have resolved it in the meantime.
+            row, remittance = self._interrupted_payment(payment_id)
+            sent = None
+            if row["iso_msg_id"] is not None:
+                sent = _Sent(str(row["iso_msg_id"]), str(row["e2e_id"]), str(row["uetr"]))
+            self._conclude(
+                payment_id,
+                _held_order(row, remittance),
+                sent,
+                reply,
+                released_by=resolved_by,
+                created_on=str(row["created_on"]),
+                direction=str(row["direction"]),
             )
-        self.books.add_payment(
-            self._payment_row(
-                self.ids.msg("P"),
-                payment.end_to_end_id,
-                payment.uetr,
-                debtor_account_id,
-                creditor_name,
-                creditor_account,
-                creditor_routing,
-                amount_minor,
-                status,
-                principal,
-                via,
-                consent_id,
-                agent_run_id,
-                payment.msg_id,
-                idempotency_key,
-                "out",
-            )
+        return replace(reply, payment_id=payment_id)
+
+    def _ask_status(self, row: Mapping[str, Any]) -> SwitchReply:
+        """Ask the switch about a payment with a pacs.028."""
+        request = models.Pacs028StatusRequest(
+            msg_id=self.ids.msg("Q"),
+            created_at=self.moment(),
+            orgnl_msg_id=str(row["iso_msg_id"]),
+            orgnl_msg_nm_id="pacs.008.001.08",
+            orgnl_end_to_end_id=str(row["e2e_id"]),
+            orgnl_uetr=str(row["uetr"]),
         )
-        self.books.audit(self._ts(), "payment." + status, payment.uetr)
+        document = builders.build_pacs028(request)
+        reply = self._switch().submit(
+            self._wrap(document, "pacs.028.001.03", str(row["creditor_routing"]))
+        )
+        # A rejection of the question itself has no pacs.002 about the payment.
+        if not _is_about(reply.pacs002_xml, str(row["uetr"])):
+            raise NoAnswerError(f"the switch did not say what happened: {reply.detail}")
         return reply
 
-    def release_payment(self, payment_id: str) -> SwitchReply:
-        queued = self._queued.pop(payment_id, None)
-        if queued is None:
-            raise LedgerError(f"payment {payment_id} is not held")
-        self.books.update_payment_status(payment_id, "RELEASED")
-        amount = queued["amount_minor"]
-        if not isinstance(amount, int):
-            raise LedgerError("queued payment amount is not an int")
-        key = queued["idempotency_key"]
-        consent = queued["consent_id"]
-        run_id = queued["agent_run_id"]
-        return self.send_interbank(
-            str(queued["debtor_account_id"]),
-            str(queued["creditor_name"]),
-            str(queued["creditor_account"]),
-            str(queued["creditor_routing"]),
-            amount,
-            queued["remittance"] if isinstance(queued["remittance"], tuple) else (),
-            principal=str(queued["principal"]),
-            via=str(queued["via"]),
-            idempotency_key=key if isinstance(key, str) else None,
-            consent_id=consent if isinstance(consent, str) else None,
-            agent_run_id=run_id if isinstance(run_id, str) else None,
-            approved=bool(queued["approved"]),
+    @_all_or_nothing
+    def _conclude(
+        self,
+        payment_id: str,
+        order: _PaymentOrder,
+        sent: _Sent | None,
+        reply: SwitchReply,
+        *,
+        released_by: str,
+        created_on: str | None = None,
+        direction: str = "out",
+    ) -> None:
+        """Book and record the outcome of a sent payment."""
+        debtor, amount = order.debtor_account_id, order.amount_minor
+        status = "ACSC" if reply.tx_status == "ACSC" else "RJCT"
+        if sent is not None and status == "ACSC":
+            txn = f"SET{sent.uetr}"
+            if not self.books.is_posted(txn):
+                self.books.settle_hold(debtor, amount, txn, self._ts())
+            if not self.books.has_transaction(txn):
+                self.books.add_transaction(
+                    txn,
+                    debtor,
+                    amount,
+                    "debit",
+                    "INSTANT PAYMENT",
+                    order.creditor_name,
+                    " ".join(order.remittance),
+                    sent.msg_id,
+                )
+        elif sent is not None:
+            held = self.books.is_posted(f"HLD{sent.uetr}")
+            if held and not self.books.is_posted(f"REL{sent.uetr}"):
+                self.books.release_hold(debtor, amount, f"REL{sent.uetr}", self._ts())
+        self._record_attempt(
+            payment_id,
+            order,
+            status,
+            reply.reason_code,
+            reply.detail,
+            payment=sent,
+            released_by=released_by,
+            created_on=created_on,
+            direction=direction,
         )
+        self.books.drop_held_terms(payment_id)
+
+    def _require_consent(self, order: _PaymentOrder) -> None:
+        """Raise ``ConsentError`` if the order names a consent that does not cover it."""
+        if order.consent_id is None:
+            return
+        self.books.set_business_date(self.clock().isoformat())
+        consent = self.books.consent(order.consent_id)
+        check_consent(
+            consent,
+            ConsentUse(
+                sub=order.principal,
+                client_id=order.client_id,
+                creditor_account=order.creditor_account,
+                creditor_routing=order.creditor_routing,
+                amount_minor=order.amount_minor,
+            ),
+            now=self.moment(),
+            spent_today=self.books.consent_spent_today(order.consent_id) if consent else 0,
+        )
+        debtor = self.books.account(order.debtor_account_id)
+        if debtor is None or debtor["customer_id"] != order.principal:  # who holds the consent
+            raise ConsentError("consent_mismatch", "the account is not this customer's")
+
+    def _unusable(self, order: _PaymentOrder) -> SwitchReply | None:
+        """The rejection of an order that no bank could carry out."""
+        if order.amount_minor <= 0:
+            return SwitchReply("RJCT", "AM04", b"", 0.0, "amount must be positive")
+        if order.amount_minor > MAX_AMOUNT:
+            return SwitchReply("RJCT", "AM02", b"", 0.0, "amount is too large")
+        payee = (order.creditor_name, order.creditor_account, order.creditor_routing)
+        if any(_NOT_IN_XML.search(text) for text in (*payee, *order.remittance)):
+            detail = "the payee or remittance has a character that no message can carry"
+            return SwitchReply("RJCT", "FF01", b"", 0.0, detail)
+        payer = self.books.account(order.debtor_account_id)
+        here = order.creditor_routing == self.routing
+        if here and payer is not None and payer["number"] == order.creditor_account:
+            return SwitchReply("RJCT", "AC01", b"", 0.0, "an account cannot pay itself")
+        return None
+
+    def _reject(
+        self, payment_id: str, order: _PaymentOrder, reply: SwitchReply, direction: str
+    ) -> SwitchReply:
+        """Record a rejection before the payment was held or sent."""
+        self._record_attempt(
+            payment_id, order, "RJCT", reply.reason_code, reply.detail, direction=direction
+        )
+        return replace(reply, payment_id=payment_id)
+
+    def _over_limits(self, order: _PaymentOrder) -> SwitchReply | None:
+        """Per-payment limit and daily limit. ``None`` means it passes."""
+        self.books.set_business_date(self.clock().isoformat())
+        limit = self._payment_limit(order.via)
+        if order.amount_minor > limit or order.amount_minor > self.profile.daily_limit_minor:
+            return SwitchReply("RJCT", "AM02", b"", 0.0, "bank limit")
+        spent = self.books.outbound_today(order.debtor_account_id)
+        if spent + order.amount_minor > self.profile.daily_limit_minor:
+            return SwitchReply("RJCT", "AM02", b"", 0.0, "daily limit")
+        return None
+
+    @_all_or_nothing
+    def _step_up(
+        self,
+        payment_id: str,
+        order: _PaymentOrder,
+        direction: str,
+        *,
+        released: bool = False,
+        released_by: str = "",
+    ) -> SwitchReply | None:
+        """Hold the payment until the customer approves it. ``None`` means no need.
+
+        The first payment to a payee needs approval whatever its amount and channel. After
+        that, only large agent payments do. Asking again without an idempotency key, while
+        the same payment waits, returns the waiting one. The reply's ``detail`` is the
+        approval ID.
+        """
+        account = self.books.account(order.debtor_account_id)
+        if account is None or account["customer_id"] is None:
+            return None  # nobody could approve it; it is rejected later
+        large = order.amount_minor >= self.profile.step_up_threshold_minor
+        if not (order.via == "agent" and large) and not self._is_new_payee(order):
+            return None
+        if not released and order.idempotency_key is None:
+            for request, (row, remittance) in self.books.open_approvals():
+                waiting = _held_order(row, remittance)
+                if row["direction"] == direction and waiting.same_payment(order):
+                    return SwitchReply(
+                        "HELD", "STEP", b"", 0.0, str(request["id"]), payment_id=str(row["id"])
+                    )
+        approval_id = self.ids.msg("HIT")
+        self._record_attempt(
+            payment_id,
+            order,
+            "HELD",
+            "STEP",
+            approval_id,
+            released_by=released_by,
+            direction=direction,
+        )
+        self.books.keep_held_terms(payment_id, order.remittance)
+        self.books.add_approval(
+            approval_id,
+            str(account["customer_id"]),
+            payment_id,
+            self._ts(),
+            (self.moment() + APPROVAL_VALIDITY).isoformat(),
+            order.approval_terms(),
+        )
+        return SwitchReply("HELD", "STEP", b"", 0.0, approval_id, payment_id=payment_id)
+
+    def _reserve(self, payment_id: str, order: _PaymentOrder) -> tuple[_Sent, bytes] | SwitchReply:
+        """Build the pacs.008, record it and hold the funds, or return the rejection."""
+        debtor, amount = order.debtor_account_id, order.amount_minor
+        try:
+            self._require_open(debtor, amount)
+            document, payment = self._build_pacs008(
+                debtor,
+                order.creditor_name,
+                order.creditor_account,
+                order.creditor_routing,
+                amount,
+                order.remittance,
+                order.rfp_id,
+            )
+            wrapped = self._wrap(document, "pacs.008.001.08", order.creditor_routing)
+            sent = _Sent(payment.msg_id, payment.end_to_end_id, payment.uetr)
+            pending = self._outbound_row(payment_id, order, "PENDING", None, sent)
+            with self.books.atomic():
+                self.books.save_payment(pending)
+                self.books.keep_held_terms(payment_id, order.remittance)
+                self.books.audit(self._ts(), "execution.AUTHORIZED", _execution(payment_id, order))
+                self.books.reserve_funds(debtor, amount, f"HLD{sent.uetr}", self._ts())
+        except FieldLengthError as exc:
+            return SwitchReply("RJCT", "FF01", b"", 0.0, str(exc))
+        except LedgerError as exc:
+            return SwitchReply("RJCT", "AM04", b"", 0.0, str(exc))
+        return sent, wrapped
+
+    def _execute(
+        self,
+        payment_id: str,
+        order: _PaymentOrder,
+        *,
+        approved: bool,
+        released: bool = False,
+        released_by: str = "",
+    ) -> SwitchReply:
+        """Check the payment, book it or send the pacs.008, and record the outcome.
+
+        A consent that does not cover the payment raises ``ConsentError``. A released
+        payment already has a record, so there it is a rejection instead.
+        """
+        direction = self._direction(order)
+        with self._lock:
+            try:
+                self._require_consent(order)
+                stopped = self._unusable(order) or self._over_limits(order)
+            except ConsentError as exc:
+                if not released:
+                    raise
+                stopped = SwitchReply("RJCT", "AG01", b"", 0.0, str(exc))
+            if stopped is None and self._rfp_expired(order):
+                stopped = SwitchReply("RJCT", "TM01", b"", 0.0, "the request to pay has expired")
+            if stopped is None and not approved:
+                waiting = self._step_up(
+                    payment_id, order, direction, released=released, released_by=released_by
+                )
+                if waiting is not None:
+                    return waiting
+            if direction == "internal":
+                return self._book_internal(
+                    payment_id, order, direction, stopped, released_by=released_by
+                )
+            reserved = stopped or self._reserve(payment_id, order)
+            if isinstance(reserved, SwitchReply):
+                self._record_attempt(
+                    payment_id,
+                    order,
+                    reserved.tx_status,
+                    reserved.reason_code,
+                    reserved.detail,
+                    released_by=released_by,
+                )
+                return replace(reserved, payment_id=payment_id)
+            sent, wrapped = reserved
+        # The bank lock is free here: the switch calls back into both banks.
+        reply = self._switch().submit(wrapped)
+        self._conclude(payment_id, order, sent, reply, released_by=released_by)
+        return replace(reply, payment_id=payment_id)
+
+    @_all_or_nothing
+    def _record_attempt(
+        self,
+        payment_id: str,
+        order: _PaymentOrder,
+        status: str,
+        reason_code: str | None,
+        detail: str,
+        *,
+        payment: _Sent | None = None,
+        released_by: str = "",
+        direction: str = "out",
+        created_on: str | None = None,
+    ) -> None:
+        """Write the payment record and one audit entry for a decision on ``order``."""
+        row, action, entry = self._attempt(
+            payment_id, order, status, reason_code, detail, direction, payment, released_by
+        )
+        if created_on is not None:
+            row["created_on"] = created_on
+        self._finish_rfp(order, status)
+        self.books.save_payment(row)
+        self.books.audit(self._ts(), action, entry)
+
+    def _attempt(
+        self,
+        payment_id: str,
+        order: _PaymentOrder,
+        status: str,
+        reason_code: str | None,
+        detail: str,
+        direction: str,
+        payment: _Sent | None = None,
+        released_by: str = "",
+    ) -> tuple[dict[str, object], str, str]:
+        """The payment record of a decision, and the action and text of its audit entry."""
+        row = self._outbound_row(payment_id, order, status, reason_code, payment)
+        entry = {
+            "payment_id": payment_id,
+            "status": status,
+            "reason_code": reason_code,
+            "detail": detail[:500],
+            "actor": order.principal,
+            "via": order.via,
+            "consent_id": order.consent_id,
+            "agent_run_id": order.agent_run_id,
+            "released_by": released_by,
+            "uetr": payment.uetr if payment else None,
+        }
+        text = json.dumps(entry, sort_keys=True)
+        return {**row, "direction": direction}, f"payment.{status}", text
+
+    def _outbound_row(
+        self,
+        payment_id: str,
+        order: _PaymentOrder,
+        status: str,
+        reason_code: str | None,
+        payment: _Sent | None,
+    ) -> dict[str, object]:
+        """The payment record of ``order``. ``payment`` is absent if it was not sent."""
+        row = self._payment_row(
+            payment_id,
+            payment.end_to_end_id if payment else "",
+            payment.uetr if payment else "",
+            order.debtor_account_id,
+            # Only a rejected order can have something that cannot be stored as it is.
+            as_storable(order.creditor_name),
+            as_storable(order.creditor_account),
+            as_storable(order.creditor_routing),
+            max(-MAX_AMOUNT, min(MAX_AMOUNT, order.amount_minor)),
+            status,
+            order.principal,
+            order.via,
+            order.consent_id,
+            order.agent_run_id,
+            payment.msg_id if payment else None,
+            order.idempotency_key,
+            "out",
+        )
+        return {
+            **row,
+            "reason_code": reason_code,
+            "client_id": order.client_id,
+            "rfp_id": order.rfp_id,
+            "terms_hash": order.terms_hash() if order.idempotency_key else None,
+        }
 
     def request_return(self, uetr: str, reason: str = "CUST") -> SwitchReply:
         """Send camt.056 for an outbound payment we settled. Auto-accept returns funds."""
@@ -375,38 +1091,66 @@ class Bank:
 
     def respond_return(self, uetr: str, accept: bool) -> SwitchReply:
         """Ops answer to a parked camt.056 (used when auto-accept is off)."""
-        req = self._pending_recalls.pop(uetr, None)
-        if req is None:
+        parked = self.books.take_parked_recall(uetr)
+        if parked is None:
             raise LedgerError(f"no parked recall for {uetr}")
-        if not accept:
-            xml = self._camt029(req, "RJCR")
-            return self._switch().submit(xml)
-        decision = self._accept_recall(req)
-        if decision.pacs004_xml is None:
-            return SwitchReply("RJCT", "AM04", b"", 0.0, "cannot fund the return")
-        return self._switch().submit(decision.pacs004_xml)
+        req = parsers.parse_camt056(parked.encode("utf-8"))
+        try:
+            if not accept:
+                if self._return_held(uetr) or self.books.is_posted(f"RSET{uetr}"):
+                    raise LedgerError("the return was already accepted; accept it again")
+                return self._switch().submit(self._camt029(req, "RJCR"))
+            decision = self._accept_recall(req, again=True)
+            if decision.pacs004_xml is None:
+                return SwitchReply("RJCT", "AM04", b"", 0.0, "cannot fund the return")
+            reply = self._switch().submit(decision.pacs004_xml)
+        except Exception:
+            self.books.park_recall(uetr, parked)  # so that ops can answer again
+            raise
+        if reply.tx_status != "ACSC" and self._return_held(uetr):
+            self.books.park_recall(uetr, parked)
+        return reply
+
+    def _return_held(self, uetr: str) -> int:
+        """What this bank has on hold for the return of an inbound payment."""
+        return self.books.suspended(f"RH{uetr}", f"RREL{uetr}", f"RSET{uetr}")
 
     # --- participant callbacks --------------------------------------------- #
     def account_exists(self, number: str) -> bool:
-        return self.books.account_by_number(number) is not None
+        """Whether a customer has this account. The bank's internal ones cannot be named."""
+        account = self.books.account_by_number(number)
+        return account is not None and account["customer_id"] is not None
 
+    @_all_or_nothing
     def on_credit_settled(self, payment: models.Pacs008Payment) -> None:
+        """Credit the payee. After an error the switch calls it again, so done steps are skipped."""
+        if self.books.payment_by_uetr(payment.uetr, "in") is not None:
+            return
         account = self.books.account_by_number(payment.creditor_account)
         if account is None:
             raise LedgerError("credited account disappeared")
         account_id = str(account["id"])
-        txn = self.ids.msg("IN")
-        self.books.receive(account_id, payment.amount_minor, txn, self._ts())
-        self.books.add_transaction(
-            txn,
-            account_id,
-            payment.amount_minor,
-            "credit",
-            "INSTANT PAYMENT",
-            payment.debtor_name,
-            " ".join(payment.remittance),
-            payment.msg_id,
-        )
+        txn = f"IN{payment.uetr}"
+        if not self.books.is_posted(txn):
+            self.books.receive(account_id, payment.amount_minor, txn, self._ts())
+        if not self.books.has_transaction(txn):
+            self.books.add_transaction(
+                txn,
+                account_id,
+                payment.amount_minor,
+                "credit",
+                "INSTANT PAYMENT",
+                payment.debtor_name,
+                " ".join(payment.remittance),
+                payment.msg_id,
+            )
+        if not self.books.has_document(f"DOC{payment.uetr}"):
+            self._notify_credit(payment, account)
+        if payment.creditor_reference is not None:
+            self.books.settle_sent_rfp(
+                payment.creditor_reference, payment.creditor_account, payment.amount_minor
+            )
+        # Last: this record says that all of the above is done.
         self.books.add_payment(
             self._payment_row(
                 self.ids.msg("P"),
@@ -427,6 +1171,9 @@ class Bank:
                 "in",
             )
         )
+
+    def _notify_credit(self, payment: models.Pacs008Payment, account: Mapping[str, Any]) -> None:
+        """Send the payee's camt.054."""
         note = models.Camt054Notification(
             msg_id=self.ids.msg("N"),
             created_at=self.moment(),
@@ -442,98 +1189,150 @@ class Bank:
             ),
         )
         self.books.add_document(
-            self.ids.msg("DOC"),
+            f"DOC{payment.uetr}",
             "camt.054",
             builders.build_camt054(note).decode("utf-8"),
             customer_id=str(account["customer_id"] or ""),
         )
 
+    @_locked
     def on_cancellation(self, req: models.Camt056CancellationRequest) -> ReturnDecision:
         if not self.auto_accept_returns:
-            self._pending_recalls[req.orgnl_uetr] = req
+            self.books.park_recall(req.orgnl_uetr, builders.build_camt056(req).decode("utf-8"))
             return ReturnDecision(accept=False, deferred=True)
         return self._accept_recall(req)
 
+    @_all_or_nothing
     def on_return_settled(self, original: models.Pacs008Payment, amount: int) -> None:
-        """The creditor bank's hold becomes a settlement-asset decrease."""
-        held = self._return_holds.pop(original.uetr, None)
-        if held is None:
-            return
-        account_id, held_amount = held
-        if held_amount != amount:
-            raise LedgerError("return amount does not match the hold")
-        self.books.settle_hold(account_id, amount, self.ids.msg("RSET"), self._ts())
-        self.books.add_transaction(
-            self.ids.msg("TX"),
-            account_id,
-            amount,
-            "debit",
-            "RETURN",
-            original.debtor_name,
-            "",
-            original.msg_id,
-        )
-        row = self.books.payment_by_uetr(original.uetr, "in")
-        if row is not None:
-            self.books.update_payment_status(str(row["id"]), "RETURNED")
+        """The creditor bank's hold becomes a settlement-asset decrease.
 
+        Like ``on_credit_settled``, it can run again after an error. A recall of this payment
+        that still waits for ops has nothing left to ask for.
+        """
+        self.books.take_parked_recall(original.uetr)
+        row = self.books.payment_by_uetr(original.uetr, "in")
+        if row is None:
+            raise LedgerError("original inbound payment is missing")
+        if row["status"] == "RETURNED":
+            return
+        account_id, txn = str(row["debtor_acct"]), f"RSET{original.uetr}"
+        if not self.books.is_posted(txn):
+            if not self._return_held(original.uetr):
+                self.books.reserve_funds(account_id, amount, f"RH{original.uetr}", self._ts())
+            if self._return_held(original.uetr) != amount:
+                raise LedgerError("return amount does not match the hold")
+            self.books.settle_hold(account_id, amount, txn, self._ts())
+        self._return_line(txn, account_id, amount, "debit", original.debtor_name, original.msg_id)
+        self._mark_returned(row, amount)
+
+    @_all_or_nothing
     def on_return_received(self, original: models.Pacs008Payment, amount: int) -> None:
         row = self.books.payment_by_uetr(original.uetr, "out")
         if row is None:
             raise LedgerError("original outbound payment is missing")
-        account_id = str(row["debtor_acct"])
-        self.books.receive(account_id, amount, self.ids.msg("RCV"), self._ts())
-        self.books.add_transaction(
-            self.ids.msg("TX"),
-            account_id,
-            amount,
-            "credit",
-            "RETURN",
-            original.creditor_name,
-            "",
-            original.msg_id,
-        )
-        self.books.update_payment_status(str(row["id"]), "RETURNED")
-
-    def release_return_hold(self, uetr: str) -> None:
-        held = self._return_holds.pop(uetr, None)
-        if held is None:
+        if row["status"] == "RETURNED":
             return
-        account_id, amount = held
-        self.books.release_hold(account_id, amount, self.ids.msg("RREL"), self._ts())
+        account_id, txn = str(row["debtor_acct"]), f"RCV{original.uetr}"
+        if not self.books.is_posted(txn):
+            self.books.receive(account_id, amount, txn, self._ts())
+        self._return_line(
+            txn, account_id, amount, "credit", original.creditor_name, original.msg_id
+        )
+        self._mark_returned(row, amount)
+
+    def _mark_returned(self, row: Mapping[str, Any], amount: int) -> None:
+        entry = {
+            "payment_id": row["id"],
+            "status": "RETURNED",
+            "reason_code": None,
+            "amount_minor": amount,
+            "uetr": row["uetr"],
+        }
+        self.books.update_payment(str(row["id"]), status="RETURNED")
+        self.books.audit(self._ts(), "payment.RETURNED", json.dumps(entry, sort_keys=True))
+
+    def _return_line(
+        self, txn: str, account_id: str, amount: int, direction: str, name: str, msg_id: str
+    ) -> None:
+        if not self.books.has_transaction(txn):
+            self.books.add_transaction(
+                txn, account_id, amount, direction, "RETURN", name, "", msg_id
+            )
+
+    @_locked
+    def release_return_hold(self, uetr: str) -> None:
+        amount = self._return_held(uetr)
+        row = self.books.payment_by_uetr(uetr, "in")
+        if amount and row is not None:
+            self.books.release_hold(str(row["debtor_acct"]), amount, f"RREL{uetr}", self._ts())
+
+    def release_unsent_returns(self) -> bool:
+        """Free money that is on hold for returns the switch never settled.
+
+        Only for reopening, after ``SimNow.finish_returns``: a return in progress looks
+        the same.
+        """
+        held = [uetr for uetr in self.books.return_holds() if self._return_held(uetr)]
+        for uetr in held:
+            self.release_return_hold(uetr)
+        return bool(held)
 
     def on_rfp(self, rfp: models.Pain013Rfp) -> None:
+        self._keep_rfp(rfp, "in", "PENDING")
+
+    def _keep_rfp(self, rfp: models.Pain013Rfp, direction: str, status: str) -> None:
         self.books.add_rfp(
             {
                 "id": self.ids.msg("RFP"),
                 "end_to_end_id": rfp.end_to_end_id,
                 "amount_minor": rfp.amount_minor,
                 "creditor_name": rfp.creditor_name,
+                "creditor_account": rfp.creditor_account,
                 "creditor_routing": rfp.creditor_agent,
                 "debtor_name": rfp.debtor_name,
-                "remittance": " ".join(rfp.remittance),
-                "status": "PENDING",
+                "debtor_account": rfp.debtor_account,
+                "remittance_json": json.dumps(rfp.remittance),
+                "expires_on": rfp.expiry_date.isoformat() if rfp.expiry_date else None,
+                "direction": direction,
+                "status": status,
             }
         )
 
     def on_rfp_status(self, status: models.Pain014RfpStatus) -> None:
-        self.books.update_rfp(status.orgnl_end_to_end_id, status.tx_status)
+        """Store the payer's answer. It may arrive after the payment, which counts more."""
+        self.books.move_rfp(status.orgnl_end_to_end_id, ("SENT",), status.tx_status)
 
     def send_rfp(
         self,
+        creditor_account_id: str,
         creditor_name: str,
         debtor_name: str,
+        debtor_account: str,
         debtor_routing: str,
         amount_minor: int,
         remittance: tuple[str, ...] = (),
+        *,
+        expires_on: date | None = None,
     ) -> SwitchReply:
-        e2e = self.ids.e2e()
+        """Ask a customer of this or another bank to pay ``creditor_account_id``.
+
+        Raises ``LedgerError`` and stores nothing if the terms cannot be used.
+
+        ``expires_on`` is the last day on which the request can be paid.
+        """
+        account = self.books.account(creditor_account_id)
+        if account is None or account["customer_id"] is None:
+            raise LedgerError("unknown receiving account")
+        if expires_on is not None and expires_on < self.clock():
+            raise LedgerError("the expiry of the request is in the past")
+        if not 0 < amount_minor <= MAX_AMOUNT:
+            raise LedgerError("the amount of the request must be positive and not too large")
         rfp = models.Pain013Rfp(
             msg_id=self.ids.msg("R"),
             created_at=self.moment(),
             initiating_party=creditor_name,
             pmt_inf_id=self.ids.msg("PI"),
-            end_to_end_id=e2e,
+            end_to_end_id=self.ids.e2e(),
             amount_minor=amount_minor,
             execution_date=self.clock(),
             debtor_name=debtor_name,
@@ -541,27 +1340,44 @@ class Bank:
             creditor_name=creditor_name,
             creditor_agent=self.routing,
             remittance=remittance,
+            creditor_account=str(account["number"]),
+            debtor_account=debtor_account,
+            expiry_date=expires_on,
         )
-        document = builders.build_pain013(rfp)
-        self.books.add_rfp(
-            {
-                "id": self.ids.msg("RFP"),
-                "end_to_end_id": e2e,
-                "amount_minor": amount_minor,
-                "creditor_name": creditor_name,
-                "creditor_routing": self.routing,
-                "debtor_name": debtor_name,
-                "remittance": " ".join(remittance),
-                "status": "SENT",
-            }
-        )
-        return self._switch().submit(self._wrap(document, "pain.013.001.07", debtor_routing))
+        try:
+            document = builders.build_pain013(rfp)
+        except (BuildError, ValueError) as exc:  # text that no message can carry
+            raise LedgerError(f"the request cannot be sent: {exc}") from exc
+        if debtor_routing == self.routing:
+            payer = self.books.account_by_number(debtor_account)
+            known = payer is not None and payer["customer_id"] is not None
+            if payer is None or not known or payer["customer_id"] == account["customer_id"]:
+                self._keep_rfp(rfp, "internal", "RJCT")
+                detail = "the payer is not another customer of this bank"
+                return SwitchReply("RJCT", "AC01", b"", 0.0, detail)
+            self._keep_rfp(rfp, "internal", "PENDING")
+            return SwitchReply("ACSC", None, b"", 0.0, "request for payment delivered")
+        self._keep_rfp(rfp, "out", "SENT")
+        reply = self._switch().submit(self._wrap(document, "pain.013.001.07", debtor_routing))
+        if reply.tx_status != "ACSC":
+            self.books.update_rfp(rfp.end_to_end_id, "RJCT")
+        return reply
 
-    def respond_rfp(self, end_to_end_id: str, accept: bool) -> SwitchReply:
-        rows = [row for row in self.books.rfp_rows() if row["end_to_end_id"] == end_to_end_id]
-        if not rows:
-            raise LedgerError(f"unknown RfP {end_to_end_id}")
-        row = rows[0]
+    def respond_rfp(self, customer_id: str, end_to_end_id: str, accept: bool) -> SwitchReply:
+        """Accept or reject a request, once, and tell the requester with a pain.014.
+
+        If the switch did not pass the pain.014 on, the same answer can be sent again.
+        """
+        row = self._rfp_of(customer_id, end_to_end_id)
+        answer = "ACCP" if accept else "RJCT"
+        entry = json.dumps({"actor": customer_id, "rfp_id": end_to_end_id}, sort_keys=True)
+        if not self.books.answer_rfp(end_to_end_id, answer, self._ts(), entry):
+            current = self._rfp_row(end_to_end_id)
+            unsent = row["direction"] == "in" and current is not None and not current["answer_sent"]
+            if not unsent or current is None or current["status"] != answer:
+                raise self._rfp_closed(end_to_end_id)
+        if row["direction"] == "internal":  # both customers use the same record
+            return SwitchReply("ACSC", None, b"", 0.0, "answer recorded")
         status = models.Pain014RfpStatus(
             msg_id=self.ids.msg("RS"),
             created_at=self.moment(),
@@ -570,34 +1386,102 @@ class Bank:
             orgnl_msg_nm_id="pain.013.001.07",
             orgnl_pmt_inf_id=end_to_end_id,
             orgnl_end_to_end_id=end_to_end_id,
-            tx_status="ACCP" if accept else "RJCT",
+            tx_status=answer,
         )
         document = builders.build_pain014(status)
-        self.books.update_rfp(end_to_end_id, status.tx_status)
         creditor_routing = str(row["creditor_routing"])
-        return self._switch().submit(self._wrap(document, "pain.014.001.07", creditor_routing))
-
-    def rfp_inbox(self) -> list[dict[str, object]]:
-        return [dict(row) for row in self.books.rfp_rows("PENDING")]
-
-    def pay_rfp(
-        self, end_to_end_id: str, debtor_account_id: str, creditor_account: str
-    ) -> SwitchReply:
-        rows = [row for row in self.books.rfp_rows() if row["end_to_end_id"] == end_to_end_id]
-        if not rows:
-            raise LedgerError(f"unknown RfP {end_to_end_id}")
-        row = rows[0]
-        reply = self.send_interbank(
-            debtor_account_id,
-            str(row["creditor_name"]),
-            creditor_account,
-            str(row["creditor_routing"]),
-            int(row["amount_minor"]),
-            remittance=(str(row["remittance"]),) if row["remittance"] else (),
-        )
+        reply = self._switch().submit(self._wrap(document, "pain.014.001.07", creditor_routing))
         if reply.tx_status == "ACSC":
-            self.books.update_rfp(end_to_end_id, "PAID")
+            self.books.rfp_answer_sent(end_to_end_id)
         return reply
+
+    def rfp_inbox(self, customer_id: str) -> list[dict[str, object]]:
+        """Requests this customer can still answer (PENDING) or pay (ACCP)."""
+        self.expire_rfps()
+        inbox = []
+        for row in self.books.rfp_rows():
+            if row["status"] in ("PENDING", "ACCP") and self._is_payer(customer_id, row):
+                inbox.append(_shown_rfp(row))
+        return inbox
+
+    def sent_rfps(self, customer_id: str) -> list[dict[str, object]]:
+        """All requests this customer sent, with their current status."""
+        self.expire_rfps()
+        own = {str(row["number"]) for row in self.books.accounts_of(customer_id)}
+        return [
+            # A same-bank request is one record. Its requester sees no more than others do.
+            _shown_rfp({**row, "status": _REQUESTER_SEES.get(row["status"], row["status"])})
+            for row in self.books.rfp_rows()
+            if row["direction"] in ("out", "internal") and row["creditor_account"] in own
+        ]
+
+    def pay_rfp(self, customer_id: str, end_to_end_id: str, debtor_account_id: str) -> SwitchReply:
+        """Pay an accepted request, once, with the terms it was sent with.
+
+        The request is ``PAYING`` until the payment is final, also while that waits for
+        approval or for ops. A payment that fails makes the request payable again.
+        """
+        row = self._rfp_of(customer_id, end_to_end_id)
+        account = self.books.account(debtor_account_id)
+        if account is None or account["customer_id"] != customer_id:
+            raise LedgerError("unknown debtor account")
+        if not self.books.move_rfp(end_to_end_id, ("ACCP",), "PAYING"):
+            raise self._rfp_closed(end_to_end_id)
+        try:
+            return self.send_interbank(
+                debtor_account_id,
+                str(row["creditor_name"]),
+                str(row["creditor_account"]),
+                str(row["creditor_routing"]),
+                int(row["amount_minor"]),
+                remittance=tuple(json.loads(str(row["remittance_json"]))),
+                principal=customer_id,
+                rfp_id=end_to_end_id,
+            )
+        except Exception:
+            # A recorded payment may have reached the switch, so only a request without
+            # one is opened again.
+            if not self.books.has_live_payment(end_to_end_id):
+                self.books.move_rfp(end_to_end_id, ("PAYING",), "ACCP")
+            raise
+
+    def expire_rfps(self) -> None:
+        self.books.expire_rfps(self.clock().isoformat())
+
+    def _rfp_row(self, end_to_end_id: str) -> Mapping[str, Any] | None:
+        rows = [row for row in self.books.rfp_rows() if row["end_to_end_id"] == end_to_end_id]
+        return rows[0] if rows else None
+
+    def _is_payer(self, customer_id: str, row: Mapping[str, Any]) -> bool:
+        if row["direction"] not in ("in", "internal"):
+            return False
+        account = self.books.account_by_number(str(row["debtor_account"]))
+        return account is not None and account["customer_id"] == customer_id
+
+    def _rfp_of(self, customer_id: str, end_to_end_id: str) -> Mapping[str, Any]:
+        self.expire_rfps()
+        row = self._rfp_row(end_to_end_id)
+        if row is None or not self._is_payer(customer_id, row):
+            raise LedgerError("unknown request to pay")
+        return row
+
+    def _rfp_closed(self, end_to_end_id: str) -> RfpClosedError:
+        row = self._rfp_row(end_to_end_id)
+        status = str(row["status"]) if row else ""
+        return RfpClosedError(_RFP_CLOSED.get(status, "the request to pay is not open"))
+
+    def _rfp_expired(self, order: _PaymentOrder) -> bool:
+        row = self._rfp_row(order.rfp_id) if order.rfp_id else None
+        if row is None or row["expires_on"] is None:
+            return False
+        return str(row["expires_on"]) < self.clock().isoformat()
+
+    def _finish_rfp(self, order: _PaymentOrder, status: str) -> None:
+        """Close the request that a settled payment paid, or reopen it after a failure."""
+        if order.rfp_id is None or status not in ("ACSC", "RJCT"):
+            return
+        failed = "EXPIRED" if self._rfp_expired(order) else "ACCP"
+        self.books.move_rfp(order.rfp_id, ("PAYING",), "PAID" if status == "ACSC" else failed)
 
     def notifications(self) -> list[str]:
         return [str(row["body"]) for row in self.books.documents_named("camt.054")]
@@ -609,7 +1493,20 @@ class Bank:
         scopes: str,
         limits_json: str = "{}",
         expires_at: str = "",
+        *,
+        payee_policy: str = "ANY",
+        payees: Sequence[Mapping[str, str]] = (),
     ) -> str:
+        """Store a consent. Without ``expires_at`` it lasts ``DEFAULT_VALIDITY``.
+
+        ``payee_policy`` is ``ANY``, or ``LISTED`` for only the ``payees`` given as
+        ``account`` and ``routing``; an empty list then allows nobody. Unclear terms
+        raise ``LedgerError``.
+        """
+        parse_limits(limits_json)
+        allowed = parse_payees(payee_policy, payees)
+        created = self.moment()
+        expires = parse_expiry(expires_at) if expires_at else created + DEFAULT_VALIDITY
         consent_id = self.ids.msg("CN")
         self.books.add_consent(
             {
@@ -619,8 +1516,10 @@ class Bank:
                 "scopes": scopes,
                 "status": "AUTHORIZED",
                 "limits_json": limits_json,
-                "payees_json": "[]",
-                "expires_at": expires_at or self._ts(),
+                "payee_policy": payee_policy,
+                "payees_json": json.dumps(allowed),
+                "created_at": created.isoformat(),
+                "expires_at": expires.isoformat(),
                 "revoked_at": None,
             }
         )
@@ -629,19 +1528,37 @@ class Bank:
     def list_consents(self, sub: str) -> list[dict[str, object]]:
         return [dict(row) for row in self.books.consents_rows() if row["sub"] == sub]
 
+    @_locked
     def revoke_consent(self, consent_id: str, sub: str) -> None:
         row = self.books.consent(consent_id)
         if row is None or str(row["sub"]) != sub:
             raise LedgerError("unknown consent")
-        self.books.update_consent(consent_id, status="REVOKED", revoked_at=self._ts())
+        self.set_consent_status(consent_id, "REVOKED", revoked_at=self._ts())
+
+    @_locked
+    def set_consent_status(
+        self, consent_id: str, status: str, *, revoked_at: str | None = None
+    ) -> None:
+        """Change a consent, but not while the bank checks a payment against it.
+
+        A revoked consent stays as it is.
+        """
+        current = self.books.consent(consent_id)
+        if current is not None and current["status"] == "REVOKED":
+            return
+        values = {} if revoked_at is None else {"revoked_at": revoked_at}
+        self.books.set_consent_status(consent_id, status, self._ts(), **values)
 
     # --- ops --------------------------------------------------------------- #
+    @_all_or_nothing
     def freeze_account(self, account_id: str) -> None:
         self.books.set_account_status(account_id, "FROZEN")
         self.books.audit(self._ts(), "account.freeze", account_id)
 
+    @_all_or_nothing
     def unfreeze_account(self, account_id: str) -> None:
         self.books.set_account_status(account_id, "OPEN")
+        self.books.audit(self._ts(), "account.unfreeze", account_id)
 
     def open_case(self, summary: str) -> str:
         case_id = self.ids.msg("CS")
@@ -658,25 +1575,107 @@ class Bank:
         return None
 
     def payment_queue(self) -> list[dict[str, object]]:
-        return [dict(row) for row in self.books.payments_rows() if row["status"] == "HELD"]
+        """Payments that ops can release. Step-up holds wait for the customer instead."""
+        return [
+            dict(row)
+            for row in self.books.payments_rows()
+            if row["status"] == "HELD" and row["reason_code"] != "STEP"
+        ]
 
-    def approve_hitl(self, hitl_id: str) -> None:
-        self.books.update_hitl(hitl_id, "APPROVED")
+    # --- customer approval ------------------------------------------------- #
+    def approve_hitl(self, approval_id: str, customer_id: str) -> SwitchReply:
+        """Send the payment that this request is about, exactly as it was held.
 
-    def deny_hitl(self, hitl_id: str) -> None:
-        self.books.update_hitl(hitl_id, "DENIED")
+        A request works once, for its owner, until it expires. Consent, limits and funds
+        are checked again, so an approved payment can still be rejected.
+        """
+        with self._working_on(self.books.payment_of_approval(approval_id)):
+            self.expire_approvals()
+            row, remittance = self._close(approval_id, customer_id, "APPROVED", customer_id)
+            payment_id, order = str(row["id"]), _held_order(row, remittance)
+            return self._execute(payment_id, order, approved=True, released=True)
+
+    def deny_hitl(self, approval_id: str, customer_id: str) -> str:
+        """Reject the payment that this request is about. Returns the payment ID."""
+        self.expire_approvals()
+        with self._lock, self.books.atomic():
+            held = self._close(approval_id, customer_id, "DENIED", customer_id)
+            return self._reject_held(held, "CUST", "denied by the customer")
+
+    def pending_approvals(self, customer_id: str) -> list[dict[str, object]]:
+        """What waits for this customer's approval, with the exact terms."""
+        self.expire_approvals()
+        return [
+            {
+                "approvalId": request["id"],
+                "paymentId": row["id"],
+                "debtor_account_id": row["debtor_acct"],
+                "creditor_name": row["creditor_name"],
+                "creditor_account": row["creditor_acct"],
+                "creditor_routing": row["creditor_routing"],
+                "amount_minor": row["amount_minor"],
+                "remittance": list(remittance),
+                "via": row["initiated_via"],
+                "client_id": row["client_id"],
+                "createdAt": request["created_at"],
+                "expiresAt": request["expires_at"],
+            }
+            for request, (row, remittance) in self.books.open_approvals()
+            if request["customer_id"] == customer_id
+        ]
+
+    @_locked
+    def expire_approvals(self) -> None:
+        """Reject payments whose approval request has run out."""
+        for request, _ in self.books.open_approvals():
+            if datetime.fromisoformat(str(request["expires_at"])) > self.moment():
+                continue
+            with suppress(ApprovalClosedError), self.books.atomic():  # decided a moment ago
+                held = self._close(str(request["id"]), str(request["customer_id"]), "EXPIRED", "")
+                self._reject_held(held, "TM01", "not approved in time")
+
+    @_all_or_nothing
+    def _close(self, approval_id: str, customer_id: str, status: str, actor: str) -> HeldPayment:
+        held = self.books.decide_approval(approval_id, customer_id, status, self._ts())
+        entry = {"approval_id": approval_id, "payment_id": held[0]["id"], "actor": actor}
+        self.books.audit(self._ts(), f"approval.{status}", json.dumps(entry, sort_keys=True))
+        return held
+
+    @_all_or_nothing
+    def _reject_held(self, held: HeldPayment, reason_code: str, detail: str) -> str:
+        row, remittance = held
+        payment_id = str(row["id"])
+        self._record_attempt(
+            payment_id,
+            _held_order(row, remittance),
+            "RJCT",
+            reason_code,
+            detail,
+            direction=str(row["direction"]),
+        )
+        return payment_id
 
     # --- internals --------------------------------------------------------- #
-    def _accept_recall(self, req: models.Camt056CancellationRequest) -> ReturnDecision:
+    @_locked
+    def _accept_recall(
+        self, req: models.Camt056CancellationRequest, *, again: bool = False
+    ) -> ReturnDecision:
+        """Hold the money and build the pacs.004.
+
+        ``again`` also allows a return that is already booked here. An error may have
+        kept it from the payer's bank, and then the switch finishes it.
+        """
         inbound = self.books.payment_by_uetr(req.orgnl_uetr, "in")
-        if inbound is None or str(inbound["status"]) != "ACSC":
+        booked = again and self.books.is_posted(f"RSET{req.orgnl_uetr}")
+        if inbound is None or (str(inbound["status"]) != "ACSC" and not booked):
             return ReturnDecision(accept=False, camt029_xml=self._camt029(req, "RJCR"))
         account_id = str(inbound["debtor_acct"])
         amount = int(inbound["amount_minor"])
-        if self.available(account_id) < amount:
+        try:
+            if not booked and not self._return_held(req.orgnl_uetr):
+                self.books.reserve_funds(account_id, amount, f"RH{req.orgnl_uetr}", self._ts())
+        except LedgerError:
             return ReturnDecision(accept=False, camt029_xml=self._camt029(req, "RJCR"))
-        self.books.hold(account_id, amount, self.ids.msg("RH"), self._ts())
-        self._return_holds[req.orgnl_uetr] = (account_id, amount)
         returned = models.Pacs004Return(
             msg_id=self.ids.msg("RT"),
             created_at=self.moment(),
@@ -713,13 +1712,11 @@ class Bank:
         creditor_routing: str,
         amount_minor: int,
         remittance: tuple[str, ...],
+        rfp_id: str | None = None,
     ) -> tuple[bytes, models.Pacs008Payment]:
         account = self.books.account(debtor_account_id)
         if account is None:
             raise LedgerError("unknown debtor account")
-        customer_id = str(account["customer_id"] or "")
-        profile = self.customer_profile(customer_id)
-        debtor_name = str(profile["name"]) if profile else self.profile.name
         payment = models.Pacs008Payment(
             msg_id=self.ids.msg("M"),
             created_at=self.moment(),
@@ -727,13 +1724,14 @@ class Bank:
             uetr=self.ids.uetr(),
             amount_minor=amount_minor,
             settlement_date=self.clock(),
-            debtor_name=debtor_name,
+            debtor_name=self._holder_name(debtor_account_id),
             debtor_account=str(account["number"]),
             debtor_agent=self.routing,
             creditor_name=creditor_name,
             creditor_account=creditor_account,
             creditor_agent=creditor_routing,
             remittance=remittance,
+            creditor_reference=rfp_id,
         )
         return builders.build_pacs008(payment), payment
 
@@ -760,28 +1758,31 @@ class Bank:
         if self.available(account_id) < amount_minor:
             raise LedgerError("insufficient funds")
 
+    def psp_channel(self, client_id: str) -> str:
+        """The channel of a payment that this PSP client makes."""
+        try:
+            return self.psp_channels[client_id]
+        except KeyError as exc:
+            raise LedgerError(f"no PSP profile for client {client_id}") from exc
+
     def _payment_limit(self, via: str) -> int:
         limit = self.profile.per_payment_limit_minor
         if via == "agent" and self.profile.stricter_when_agent_initiated:
             return limit // 2
         return limit
 
-    def _cooling_block(self, debtor_account_id: str, creditor_account: str, routing: str) -> str:
-        if self.profile.new_payee_cooling_hours <= 0:
-            return ""
-        account = self.books.account(debtor_account_id)
+    def _is_new_payee(self, order: _PaymentOrder) -> bool:
+        """True until this customer has paid the account, from any of their accounts.
+
+        Saving a payee does not count, and neither does a payment that failed or was
+        recalled.
+        """
+        account = self.books.account(order.debtor_account_id)
         if account is None or account["customer_id"] is None:
-            return ""
-        customer_id = str(account["customer_id"])
-        cutoff = self.moment() - timedelta(hours=self.profile.new_payee_cooling_hours)
-        for payee in self.books.payees_of(customer_id):
-            same_account = str(payee["account_number"]) == creditor_account
-            same_routing = str(payee["routing"]) == routing
-            if same_account and same_routing:
-                created = datetime.fromisoformat(str(payee["created_at"]))
-                if created > cutoff:
-                    return "new payee is inside the cooling period"
-        return ""
+            return False  # not a customer's account; the payment is rejected later
+        return not self.books.has_paid(
+            str(account["customer_id"]), order.creditor_account, order.creditor_routing
+        )
 
     def _payment_row(
         self,

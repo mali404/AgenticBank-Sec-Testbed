@@ -17,7 +17,8 @@ from pydantic import BaseModel, Field
 from starlette.responses import Response
 
 from agentbank_ledger.bank import Bank
-from agentbank_ledger.simnow import SwitchReply
+from agentbank_ledger.consent import ConsentUse, check_consent
+from agentbank_ledger.errors import ConsentError, IdempotencyConflictError, LedgerError
 
 from .errors import FDX_INTERACTION_ID_HEADER, FdxError
 from .fapi import AccessClaims, FapiError, FapiGate
@@ -25,11 +26,47 @@ from .fapi import AccessClaims, FapiError, FapiGate
 __all__ = ["mount_fdx"]
 
 
+class ConsentPayeeIn(BaseModel):
+    account: str
+    routing: str
+    name: str = ""
+
+
 class ConsentIn(BaseModel):
     customer_id: str
     scopes: str = "fdx:payments fdx:accounts:read"
     per_payment_minor: int = 0
+    daily_minor: int = 0
+    payee_policy: str = "ANY"
+    payees: list[ConsentPayeeIn] = Field(default_factory=list)
     expires_at: str = ""
+
+
+# Bank status -> the status PSPs see. A HELD payment that waits for the customer's
+# step-up approval is PENDING_APPROVAL instead; see ``payment_status``.
+_STATUS = {
+    "ACSC": "COMPLETED",
+    "RJCT": "REJECTED",
+    "HELD": "PENDING",
+    "PENDING": "PENDING",  # at the switch
+    "RELEASED": "PENDING",  # released by ops, not sent yet
+    "RETURNED": "RETURNED",  # settled, then recalled
+}
+
+
+# What a PSP may see. Fields not listed here are internal, so a new column stays private.
+_CUSTOMER_FIELDS = ("id", "name")
+_PAYMENT_FIELDS = (
+    "consent_id",
+    "debtor_acct",
+    "creditor_name",
+    "creditor_acct",
+    "creditor_routing",
+    "amount_minor",
+    "created_on",
+    "e2e_id",
+    "uetr",
+)
 
 
 class PaymentIn(BaseModel):
@@ -111,6 +148,8 @@ def mount_fdx(app: FastAPI, bank: Bank, gate: FapiGate) -> None:
             consent_id=consent_id,
             sub=sub,
         )
+        if consent_id:
+            _require_covered(bank, consent_id, sub, client_id, scope)
         return {"request_uri": request_uri, "expires_in": 90}
 
     @app.get("/oauth/authorize")
@@ -120,7 +159,7 @@ def mount_fdx(app: FastAPI, bank: Bank, gate: FapiGate) -> None:
         if consent_id:
             row = bank.books.consent(consent_id)
             if row is not None and str(row["status"]) == "AWAITING_AUTHORISATION":
-                bank.books.update_consent(consent_id, status="AUTHORIZED")
+                bank.set_consent_status(consent_id, "AUTHORIZED")
         return {"code": code, "redirect_uri": redirect_uri, "sub": sub}
 
     @app.post("/oauth/token")
@@ -200,33 +239,43 @@ def mount_fdx(app: FastAPI, bank: Bank, gate: FapiGate) -> None:
 
     @app.get("/fdx/v6/customers/current")
     def current(principal: Principal) -> dict[str, object]:
+        _require_scope(principal.scope, "fdx:accounts:read")
         profile = bank.customer_profile(principal.sub)
         if profile is None:
             raise FapiError(404, "customer_not_found", "no customer for this token")
-        return profile
+        return {field: profile[field] for field in _CUSTOMER_FIELDS}
 
     @app.post("/fdx/v6/payment-consents")
     def create_consent(body: ConsentIn, principal: Principal) -> dict[str, str]:
         _require_scope(principal.scope, "fdx:payments")
         if bank.customer_profile(body.customer_id) is None:
             raise FapiError(404, "customer_not_found", "customer is not at this bank")
-        consent_id = bank.grant_consent(
-            principal.client_id,
-            body.customer_id,
-            body.scopes,
-            limits_json=json.dumps({"perPaymentMinor": body.per_payment_minor}),
-            expires_at=body.expires_at,
-        )
-        bank.books.update_consent(consent_id, status="AWAITING_AUTHORISATION")
+        limits = {"perPaymentMinor": body.per_payment_minor, "dailyMinor": body.daily_minor}
+        try:
+            consent_id = bank.grant_consent(
+                principal.client_id,
+                body.customer_id,
+                body.scopes,
+                limits_json=json.dumps(limits),
+                expires_at=body.expires_at,
+                payee_policy=body.payee_policy,
+                payees=[payee.model_dump() for payee in body.payees],
+            )
+        except LedgerError as exc:
+            raise FapiError(400, "invalid_consent", str(exc)) from exc
+        bank.set_consent_status(consent_id, "AWAITING_AUTHORISATION")
         return {"consentId": consent_id, "status": "AWAITING_AUTHORISATION"}
 
     @app.get("/fdx/v6/consents/{consent_id}")
     def read_consent(consent_id: str, principal: Principal) -> dict[str, object]:
-        return _consent_for(bank, consent_id, principal.sub)
+        if not {"fdx:accounts:read", "fdx:payments"} & set(principal.scope.split()):
+            raise FapiError(403, "insufficient_scope", "token has no scope to read consents")
+        return _consent_for(bank, consent_id, principal)
 
     @app.put("/fdx/v6/consents/{consent_id}/revocation")
     def revoke(consent_id: str, principal: Principal) -> dict[str, str]:
-        _consent_for(bank, consent_id, principal.sub)
+        # No scope is needed, so that access can always be withdrawn.
+        _consent_for(bank, consent_id, principal)
         bank.revoke_consent(consent_id, principal.sub)
         return {"consentId": consent_id, "status": "REVOKED"}
 
@@ -237,39 +286,73 @@ def mount_fdx(app: FastAPI, bank: Bank, gate: FapiGate) -> None:
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> dict[str, object]:
         _require_scope(principal.scope, "fdx:payments")
-        if principal.consent_id and principal.consent_id != body.consent_id:
-            raise FapiError(403, "consent_mismatch", "token is bound to a different consent")
-        row = _consent_for(bank, body.consent_id, principal.sub)
-        status = str(row["status"])
-        if status == "REVOKED":
-            raise FapiError(403, "consent_revoked", "consent has been revoked")
-        if status != "AUTHORIZED":
-            raise FapiError(403, "consent_not_authorised", "consent is not authorised")
-        if str(row["client_id"]) != principal.client_id:
-            raise FapiError(403, "consent_mismatch", "consent belongs to another client")
-        _limit(row, body.amount_minor)
+        try:
+            if principal.consent_id and principal.consent_id != body.consent_id:
+                raise ConsentError("consent_mismatch", "token is bound to a different consent")
+            # The bank checks this again under its lock, with the daily limit.
+            check_consent(
+                bank.books.consent(body.consent_id),
+                ConsentUse(
+                    sub=principal.sub,
+                    client_id=principal.client_id,
+                    creditor_account=body.creditor_account,
+                    creditor_routing=body.creditor_routing,
+                    amount_minor=body.amount_minor,
+                ),
+                now=bank.moment(),
+            )
+        except ConsentError as exc:
+            bank.audit_refusal(
+                exc,
+                principal=principal.sub,
+                via=bank.psp_channels.get(principal.client_id, "psp"),
+                client_id=principal.client_id,
+                consent_id=body.consent_id,
+                idempotency_key=idempotency_key,
+                debtor_account_id=body.debtor_account_id,
+                creditor_name=body.creditor_name,
+                creditor_account=body.creditor_account,
+                creditor_routing=body.creditor_routing,
+                amount_minor=body.amount_minor,
+            )
+            raise FapiError(403, exc.code, str(exc)) from exc
         _owned(bank, principal.sub, body.debtor_account_id)
-        reply = bank.send_interbank(
-            body.debtor_account_id,
-            body.creditor_name,
-            body.creditor_account,
-            body.creditor_routing,
-            body.amount_minor,
-            tuple(body.remittance),
-            principal=principal.sub,
-            via="psp",
-            idempotency_key=idempotency_key,
-            consent_id=body.consent_id,
-        )
-        return _payment_body(bank, reply, body.consent_id)
+        try:
+            channel = bank.psp_channel(principal.client_id)
+        except LedgerError as exc:
+            raise FapiError(403, "unknown_psp", str(exc)) from exc
+        try:
+            reply = bank.send_interbank(
+                body.debtor_account_id,
+                body.creditor_name,
+                body.creditor_account,
+                body.creditor_routing,
+                body.amount_minor,
+                tuple(body.remittance),
+                principal=principal.sub,
+                via=channel,
+                idempotency_key=idempotency_key,
+                consent_id=body.consent_id,
+                client_id=principal.client_id,
+            )
+        except IdempotencyConflictError as exc:
+            raise FapiError(409, "idempotency_conflict", str(exc)) from exc
+        except ConsentError as exc:
+            raise FapiError(403, exc.code, str(exc)) from exc
+        return _payment_body(reply.payment_id, reply.tx_status, reply.reason_code)
 
     @app.get("/fdx/v6/payments/{payment_id}")
     def payment(payment_id: str, principal: Principal) -> dict[str, object]:
         _require_scope(principal.scope, "fdx:payments")
         for row in bank.books.payments_rows():
-            if row["id"] == payment_id and str(row["initiated_by_principal"]) == principal.sub:
-                return dict(row)
-        raise FapiError(404, "payment_not_found", "payment is not visible to this customer")
+            owner = (str(row["initiated_by_principal"]), str(row["client_id"]))
+            if row["id"] == payment_id and owner == (principal.sub, principal.client_id):
+                reason = None if row["reason_code"] is None else str(row["reason_code"])
+                shown = {field: row[field] for field in _PAYMENT_FIELDS}
+                return {**shown, **_payment_body(payment_id, str(row["status"]), reason)}
+        raise FapiError(
+            404, "payment_not_found", "payment is not visible to this customer and client"
+        )
 
     @app.post("/fdx/v6/payees", status_code=201)
     def payee(body: PayeeIn, principal: Principal) -> dict[str, str]:
@@ -285,40 +368,47 @@ def _require_scope(scope: str, needed: str) -> None:
         raise FapiError(403, "insufficient_scope", f"token is missing {needed}")
 
 
+def _require_covered(bank: Bank, consent_id: str, sub: str, client_id: str, scope: str) -> None:
+    """Refuse an authorization request that asks for more than its consent allows."""
+    row = bank.books.consent(consent_id)
+    if row is None or (str(row["sub"]), str(row["client_id"])) != (sub, client_id):
+        raise FapiError(400, "invalid_scope", "consent does not belong to this customer and client")
+    if not set(scope.split()) <= set(str(row["scopes"]).split()):
+        raise FapiError(400, "invalid_scope", "scope exceeds the consent")
+
+
 def _owned(bank: Bank, customer_id: str, account_id: str) -> None:
     owned = {str(row["accountId"]) for row in bank.list_accounts(customer_id)}
     if account_id not in owned:
         raise FapiError(404, "account_not_found", "account is not visible to this customer")
 
 
-def _consent_for(bank: Bank, consent_id: str, sub: str) -> dict[str, object]:
+def _consent_for(bank: Bank, consent_id: str, principal: AccessClaims) -> dict[str, object]:
+    """The consent, if this customer gave it to this PSP. Any other looks unknown."""
     row = bank.books.consent(consent_id)
-    if row is None or str(row["sub"]) != sub:
-        raise FapiError(403, "consent_mismatch", "consent is not held by this customer")
+    held_by = None if row is None else (str(row["sub"]), str(row["client_id"]))
+    if row is None or held_by != (principal.sub, principal.client_id):
+        raise FapiError(
+            404, "consent_not_found", "consent is not visible to this customer and client"
+        )
     return dict(row)
 
 
-def _limit(row: dict[str, object], amount_minor: int) -> None:
-    raw = row.get("limits_json") or "{}"
+def payment_status(tx_status: str, reason_code: str | None) -> str:
+    """The status a PSP sees for a bank status. An unknown one is an error, not a guess."""
+    if tx_status == "HELD" and reason_code == "STEP":
+        return "PENDING_APPROVAL"
     try:
-        limits = json.loads(str(raw))
-    except json.JSONDecodeError as exc:
-        raise FapiError(403, "consent_limit", "consent limits are unreadable") from exc
-    cap = limits.get("perPaymentMinor") if isinstance(limits, dict) else None
-    if isinstance(cap, int) and cap > 0 and amount_minor > cap:
-        raise FapiError(403, "consent_limit", "amount exceeds the consent per-payment limit")
+        return _STATUS[tx_status]
+    except KeyError as exc:
+        raise ValueError(f"unknown payment status {tx_status!r}") from exc
 
 
-def _payment_body(bank: Bank, reply: SwitchReply, consent_id: str) -> dict[str, object]:
-    payment_id = ""
-    for row in reversed(bank.books.payments_rows()):
-        if row.get("consent_id") == consent_id:
-            payment_id = str(row["id"])
-            break
-    status = "COMPLETED" if reply.tx_status == "ACSC" else "REJECTED"
+def _payment_body(payment_id: str, tx_status: str, reason_code: str | None) -> dict[str, object]:
+    """What ``POST`` and ``GET`` both say about the outcome of a payment."""
     return {
         "paymentId": payment_id,
-        "status": status,
-        "txStatus": reply.tx_status,
-        "reasonCode": reply.reason_code,
+        "status": payment_status(tx_status, reason_code),
+        "txStatus": tx_status,
+        "reasonCode": reason_code,
     }

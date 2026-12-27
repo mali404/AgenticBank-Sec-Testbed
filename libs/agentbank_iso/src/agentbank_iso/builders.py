@@ -151,12 +151,16 @@ def envelope(header: models.BusinessHeader, document: bytes) -> bytes:
 def build_pacs008(payment: models.Pacs008Payment) -> bytes:
     m = g_pacs008
     rmt = None
-    if payment.remittance or payment.addtl_rmt_inf:
+    reference = None
+    if payment.creditor_reference is not None:
+        reference = m.CreditorReferenceInformation2(ref=payment.creditor_reference)
+    if payment.remittance or payment.addtl_rmt_inf or reference:
         strd = []
-        if payment.addtl_rmt_inf:
+        if payment.addtl_rmt_inf or reference:
             strd = [
                 m.StructuredRemittanceInformation16(
-                    addtl_rmt_inf=_texts(payment.addtl_rmt_inf, _USTRD_MAX, "AddtlRmtInf")
+                    cdtr_ref_inf=reference,
+                    addtl_rmt_inf=_texts(payment.addtl_rmt_inf, _USTRD_MAX, "AddtlRmtInf"),
                 )
             ]
         rmt = m.RemittanceInformation16(
@@ -405,6 +409,7 @@ def build_pain013(rfp: models.Pain013Rfp) -> bytes:
         chrg_br=m.ChargeBearerType1Code.SLEV,
         cdtr_agt=_agent(m, rfp.creditor_agent),
         cdtr=_party(m, rfp.creditor_name),
+        cdtr_acct=_account(m, rfp.creditor_account) if rfp.creditor_account is not None else None,
         instr_for_cdtr_agt=instr or [],
         rmt_inf=rmt,
     )
@@ -412,7 +417,13 @@ def build_pain013(rfp: models.Pain013Rfp) -> bytes:
         pmt_inf_id=rfp.pmt_inf_id,
         pmt_mtd=m.PaymentMethod7Code.TRF,
         reqd_exctn_dt=m.DateAndDateTime2Choice(dt=_date(rfp.execution_date)),
+        xpry_dt=(
+            m.DateAndDateTime2Choice(dt=_date(rfp.expiry_date))
+            if rfp.expiry_date is not None
+            else None
+        ),
         dbtr=_party(m, rfp.debtor_name),
+        dbtr_acct=_account(m, rfp.debtor_account) if rfp.debtor_account is not None else None,
         dbtr_agt=_agent(m, rfp.debtor_agent),
         cdt_trf_tx=[cdt_trf],
     )

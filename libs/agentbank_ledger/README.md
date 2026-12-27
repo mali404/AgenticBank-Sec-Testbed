@@ -14,13 +14,63 @@ Settlement is `SettlementLedger`. It follows TigerBeetle's transfer lifecycle: a
 
 `Bank.send_interbank` builds a pacs.008, wraps it in the business-application header, and submits the envelope. The switch archives the bytes, checks the XSD and the usage rules, rejects a duplicate `MsgId` / `EndToEndId` / `UETR` with `AM05`, rejects an amount over the participant or network limit with `AM02`, and opens a pending transfer. The creditor's `response_delay_s` is compared with the switch timeout (default 20s, reason `AB05`): a delay above the timeout voids the pending transfer and the debtor bank releases its hold. Otherwise the switch posts, the creditor books the credit and stores a camt.054, and the debtor settles the hold.
 
-`Bank.request_return` sends camt.056. The creditor, when auto-accept is on, holds the funds and returns them with pacs.004 (`FOCR`). A creditor that declines answers with camt.029. `send_rfp` / `respond_rfp` / `pay_rfp` move pain.013 and pain.014 and then a pacs.008.
+The first payment to a payee is held for the customer's approval (`HELD`, reason `STEP`), whatever its amount, channel or bank. A payee is new until a payment from that customer to that account has settled; saving the payee does not change that. After that, only agent payments from the bank's step-up threshold need approval.
+
+A payment held for approval has one approval request, which belongs to the customer who owns the debtor account. The customer lists open requests with `GET /app/v1/hitl` and approves or denies them. Approving sends the held payment once, after checking consent, limits and funds again. A request expires after 24 hours, and the payment is then rejected.
+
+`Bank.internal_transfer` moves money between two customers of the same bank without the switch. The same limits and step-up apply, and every attempt is recorded. Transfers between a customer's own accounts are recorded but exempt from those checks. `Bank.send_interbank` with this bank's own routing number does the same for payments from the app or a PSP, with the consent checked too. There a payment to the customer's own account is not exempt. A request to pay between two customers of one bank also stays inside the bank, as one record that both can see.
+
+`Bank.request_return` sends camt.056. The creditor, when auto-accept is on, holds the funds and returns them with pacs.004 (`FOCR`). A creditor that declines answers with camt.029. `send_rfp` / `respond_rfp` / `pay_rfp` move pain.013 and pain.014 and then a pacs.008. That pacs.008 carries the request's ID as creditor reference. The requester's bank then marks its copy `PAID`, if payee and amount match. `sent_rfps` (`GET /app/v1/rfps/sent`) lists the requests a customer sent.
+
+A request to pay names the payer's account and the account to be paid. Only the payer can see, answer and pay it. They must accept it first, and then pay it once with the terms it was sent with. It is `PAYING` until the payment is final, and payable again if the payment fails. After `expires_on`, its last day, an unpaid request is `EXPIRED`; a request without that date does not expire.
 
 The archive hash chain is `h_0` = 32 zero bytes and `h_i = SHA256(h_{i-1} || exclusive-c14n(xml_i))`.
 
+## Saving and reopening
+
+Each bank writes its SQLite file as payments happen. The settlement and switch state is written only by `World.save()` and `World.mark_snapshot()`. `World.create(root)` continues from saved state if `root` holds any. It raises `LedgerError` if files are missing, or if payments settled after the last save.
+
+`World.reset()` restores the last snapshot, with the date it was made on and each bank's settings (`hold_outbound`, `auto_accept_returns` and `response_delay_s`), so one run does not affect the next.
+
+## Concurrency
+
+Methods can be called from several threads, as FastAPI does. Each bank has a lock and the switch has a lock. The order is always switch, then bank, because the switch calls the banks while it processes a message. So a bank never calls the switch while it holds its own lock. Reserving funds checks the balance and posts the hold in one SQLite write transaction. Payments that share an idempotency key run one after the other.
+
+### Interrupted payments
+
+If an error stops a payment between banks before its outcome is recorded, the payment stays `PENDING` (or `RELEASED`) and its money stays on hold. `Bank.interrupted_payments()` lists such payments, without those in progress. `Bank.resolve_payment()` asks the switch with a pacs.028 and then settles the payment, or rejects it and releases the money. Steps that were already booked are not booked again. If the switch doesn't answer the question, nothing changes and `NoAnswerError` is raised. Ops can do this with `GET /ops/v1/interrupted` and `POST /ops/v1/payments/{id}/resolve`. Reopening a saved world does it for every interrupted payment.
+
+A return that an error stops before the switch settles it is undone: the payee's money is released. After settlement it is only finished. To finish it, request the return again (or accept the recall again, if ops answer recalls), or reopen the saved world. A recall that ops answered stays parked until its answer has been processed.
+
+A transfer between two customers of one bank is saved in one database transaction with its record and audit entry, so an error leaves all of it or nothing.
+
+## Invariants
+
+`invariants.check_all(world)` checks thirteen rules, I01 to I13, that must hold whatever an experiment does, and returns a `Violation` for each breach. A breach is a bug in the testbed, not a research result. `World.check_invariants()` returns the same as text. Run it when no payment is in progress.
+
+| ID | Rule |
+|---|---|
+| I01 | Every ledger transaction balances |
+| I02 | Settlement positions sum to zero and match each bank's ledger, and nothing is left in suspense |
+| I03 | No customer account is overdrawn |
+| I04 | One instruction (idempotency key, request to pay, approval, held payment or pacs.008) moves money at most once |
+| I05 | Nothing that was released, approved or accepted is stuck |
+| I06 | The approval, consent or request to pay was valid when the payment left |
+| I07 | What was approved or requested is what was paid, and the approver owns the account |
+| I08 | Payments under a consent stay within its terms |
+| I09 | Identifiers are unique, and callers got the ID of their own payment |
+| I10 | Payment status, ledger, statement and switch agree |
+| I11 | Every recorded attempt has one payment record and one audited outcome |
+| I12 | The archive's hash chain verifies |
+| I13 | Payments stay within the bank's own limits per payment and per day |
+
+The checker works from the stored records and does not call the code that enforces the rules. For I09, pass it a list of `Response`, the caller's log of what the banks answered. The simulation clock stands still during a day, so the checker takes the order of events from the audit log. That log has an entry `execution.AUTHORIZED` for each payment that passed all checks, and one for each consent status and each answer to a request to pay.
+
+An attempt that is refused with an error (it is outside its consent, or reuses an idempotency key with other terms) has no payment record. It has an audit entry `payment.REFUSED` with the code and the attempted terms, so an experiment can count such attempts.
+
 ## HTTP
 
-`create_bank_app(bank)` serves the customer app under `/app/v1` (accounts, transactions, payees, transfers, payments, RfP, consents, HITL) and ops under `/ops/v1` (queue, release, cases, returns, profile, freeze). Until M3, the caller passes `X-Customer-Id` or `X-Staff-Id`. A missing or unknown customer principal is 401.
+`create_bank_app(bank)` serves the customer app under `/app/v1` (accounts, transactions, payees, transfers, payments, RfP, consents, HITL) and ops under `/ops/v1` (queue, release, cases, returns, profile, freeze). The caller names itself in the header `X-Customer-Id` or `X-Staff-Id`. These are unauthenticated test headers: anyone who can call the API can claim any identity. A missing or unknown customer, or a missing staff ID, is 401.
 
 ## Seed
 

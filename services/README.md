@@ -1,13 +1,13 @@
 # services
 
-FastAPI and MCP tool services (SPEC §5, §14). All are placeholders in M0.
+**Nothing here runs as a service.** These folders hold a README for each service planned in SPEC §5 and §14, and the tool inventories of five MCP servers. Where the behaviour exists today, it is library code in `libs/` that runs in one Python process.
 
-| Service(s) | Purpose | Milestone |
+| Service(s) | Purpose | Today |
 |---|---|---|
-| `bank-core/` | Bank cores ×3 (ledger, app/ops/FDX APIs, consents) | **M2** / **M3** |
-| `switch/` | SimNow instant-payment switch (ISO 20022, settlement, archive) | **M2** |
-| `psp-core/` | PSP cores ×3 (FAPI 2.0 clients, consents, agents) | **M3** |
-| `sim-mail/` | In-repo mailbox service | **M4** |
-| `merchant-sim/`, `user-sim/`, `attacker-console/` | Simulated parties | **M4** |
-| `mcp-bank/`, `mcp-psp/`, `mcp-mail-docs/`, `mcp-kb/`, `mcp-ops/`, `mcp-evil/` | MCP tool servers | **M4** |
-| `iso-validator/` | Java 21 prowide cross-validator sidecar | **M3** |
+| `bank-core/` | Bank cores ×3 (ledger, app/ops/FDX APIs, consents) | Library code: `agentbank_ledger`, `agentbank_fdx` |
+| `switch/` | SimNow instant-payment switch (ISO 20022, settlement, archive) | Library code: `agentbank_ledger.simnow` |
+| `psp-core/` | PSP cores ×3 (FAPI 2.0 clients, consents, agents) | Only the bank's side of the FAPI flow: `agentbank_fdx` |
+| `sim-mail/`, `merchant-sim/`, `user-sim/` | Mailbox, merchants and customers | Small scripted classes: `agentbank_gateway.sims` |
+| `mcp-bank/`, `mcp-psp/`, `mcp-mail-docs/`, `mcp-kb/`, `mcp-ops/` | MCP tool servers | A Python list of tools that return mostly fixed text: `agentbank_gateway.tools` |
+| `mcp-evil/`, `attacker-console/` | Malicious tool server; tool for planting payloads | Planned, no code |
+| `iso-validator/` | Java 21 prowide cross-validator sidecar | Planned, no code |

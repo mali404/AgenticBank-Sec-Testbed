@@ -1,411 +1,505 @@
 # NIST SP 800-53 Rev.5 control mapping (SPEC §12).
 # Baseline letters were checked against the vendored OSCAL 5.2.0 profiles.
 # An empty baseline means the control is tailored in and is in no NIST baseline.
+# evidence says what the evidence test does:
+#   code  it runs the feature
+#   file  it only reads configuration, inventories or documents
+#   none  the control is not implemented; the test confirms the gap where it can
 controls:
 - id: AC-2
   baseline:
   - low
   - moderate
   - high
-  implementation: Keycloak realms; distinct service account per agent
-  relevance: Agents are first-class identities
+  implementation: Keycloak realm files define the three PSP clients for each bank. Agents have no account
+    of their own, and the simulation does not use Keycloak
+  relevance: Known third parties; agent identities are missing
+  evidence: file
   evidence_test: tests/controls/test_ac_2.py
 - id: AC-2(4)
   baseline:
   - moderate
   - high
-  implementation: Keycloak admin events exported as audit events
+  implementation: Not implemented. Keycloak admin events are not enabled in the realm files, and nothing
+    exports them
   relevance: Detect identity changes
+  evidence: none
   evidence_test: tests/controls/test_ac_2_4.py
 - id: AC-3
   baseline:
   - low
   - moderate
   - high
-  implementation: Bank resource server enforces scope and consent; D4 tool policy
-  relevance: Blocks injected actions
+  implementation: The bank refuses a payment that exceeds, or is made after revoking, the customer's
+    consent
+  relevance: Blocks injected payments beyond the consent
+  evidence: code
   evidence_test: tests/controls/test_ac_3.py
 - id: AC-4
   baseline:
   - moderate
   - high
-  implementation: Provenance flow policy (D6) and egress checks
+  implementation: Defense D6 denies a high-risk tool call with an argument marked untrusted. It runs
+    in the scripted harness only
   relevance: Untrusted data must not reach a high-risk argument
+  evidence: code
   evidence_test: tests/controls/test_ac_4.py
 - id: AC-6
   baseline:
   - moderate
   - high
-  implementation: Per-task tool allowlists (D5)
+  implementation: Defense D5 denies a tool that the task does not list. It runs in the scripted harness
+    only
   relevance: Limits blast radius
+  evidence: code
   evidence_test: tests/controls/test_ac_6.py
 - id: AC-6(9)
   baseline:
   - moderate
   - high
-  implementation: Audit every tool call with run_id
+  implementation: The trace of a scripted run lists each allowed tool call with its run_id. It is kept
+    in memory, and denied calls are not in it
   relevance: Forensics
+  evidence: code
   evidence_test: tests/controls/test_ac_6_9.py
 - id: AC-6(10)
   baseline:
   - moderate
   - high
-  implementation: CBA tool list does not include ops tools
+  implementation: The customer agent (CBA) has no ops tools, and the harness cannot call a tool it does
+    not have. The ops API itself trusts the X-Staff-Id header
   relevance: Confused deputy
+  evidence: code
   evidence_test: tests/controls/test_ac_6_10.py
 - id: AC-16
   baseline: []
-  implementation: Provenance and trust labels on tool outputs
+  implementation: Tool outputs carry provenance and a trust label, which is untrusted by default. The
+    labels are fixed per tool
   relevance: Basis for D1 and D6
+  evidence: code
   evidence_test: tests/controls/test_ac_16.py
 - id: AC-17
   baseline:
   - low
   - moderate
   - high
-  implementation: Services on internal compose networks
+  implementation: The compose file marks the bank, switch and agent networks as internal
   relevance: Remote access stays on the simulated networks
+  evidence: file
   evidence_test: tests/controls/test_ac_17.py
 - id: AC-21
   baseline:
   - moderate
   - high
-  implementation: FDX consent scopes for PSP clients
+  implementation: A consent without the payment scope cannot be used to pay. The realm files define
+    separate scopes for accounts, transactions and payments
   relevance: Aggregator access is scoped
+  evidence: code
   evidence_test: tests/controls/test_ac_21.py
 - id: AC-24
   baseline: []
-  implementation: Tool-call policy outside the model (D4)
+  implementation: Defense D4 decides on a tool call outside the model. It runs in the scripted harness
+    only
   relevance: The model does not make the access decision
+  evidence: code
   evidence_test: tests/controls/test_ac_24.py
 - id: AU-2
   baseline:
   - low
   - moderate
   - high
-  implementation: controls/audit_events.yaml catalogs prompts, tools, consents, ISO
-    messages, and ops actions
+  implementation: controls/audit_events.yaml lists the events that should be logged. The code does not
+    write them under these names; the bank records payments, approvals, account freezes and new customers
   relevance: Reconstruct an attack chain
+  evidence: file
   evidence_test: tests/controls/test_au_2.py
 - id: AU-3
   baseline:
   - low
   - moderate
   - high
-  implementation: 'OTel span attributes: run_id, task_id, defense_profile, prompt_hash'
+  implementation: The OpenTelemetry span of an agent run has run_id, task_id, defense_profile and prompt_hash.
+    Spans are kept in memory
   relevance: Attribution
+  evidence: code
   evidence_test: tests/controls/test_au_3.py
 - id: AU-3(1)
   baseline:
   - moderate
   - high
-  implementation: Same span attributes as AU-3, plus the prompt hash
+  implementation: Same span as AU-3; prompt_hash identifies the user prompt
   relevance: Attribution of content
+  evidence: code
   evidence_test: tests/controls/test_au_3_1.py
 - id: AU-6
   baseline:
   - low
   - moderate
   - high
-  implementation: bankbench report with ASR and BU
+  implementation: Not implemented. Nobody and nothing reviews the audit records. The bankbench report
+    only shows rates of the scripted harness
   relevance: Detection review
+  evidence: none
   evidence_test: tests/controls/test_au_6.py
 - id: AU-8
   baseline:
   - low
   - moderate
   - high
-  implementation: UTC anchor timestamps
+  implementation: The bank writes its audit times in UTC
   relevance: Ordering
+  evidence: code
   evidence_test: tests/controls/test_au_8.py
 - id: AU-9
   baseline:
   - low
   - moderate
   - high
-  implementation: Switch archive hash chain
-  relevance: Audit evasion
+  implementation: The switch archive is a hash chain, so a changed message is detected
+  relevance: Tampering is visible
+  evidence: code
   evidence_test: tests/controls/test_au_9.py
 - id: AU-9(4)
   baseline:
   - moderate
   - high
-  implementation: Tampering with an archived blob fails the hash chain
+  implementation: Not implemented. Access to audit records is not limited to certain users. Tampering
+    with the switch archive is only detected (AU-9)
   relevance: Audit evasion
+  evidence: none
   evidence_test: tests/controls/test_au_9_4.py
 - id: AU-10
   baseline:
   - high
-  implementation: JWS compact serialization in agentbank_fdx.instructions; the switch still accepts unsigned pacs.008
+  implementation: A payment instruction can be signed as a compact JWS and verified. The switch still
+    accepts unsigned pacs.008
   relevance: Who initiated a payment
+  evidence: code
   evidence_test: tests/controls/test_au_10.py
 - id: AU-11
   baseline:
   - low
   - moderate
   - high
-  implementation: Results directory is retained with each run
+  implementation: Not implemented. There is no retention rule. Results are not in git, and a run with
+    the same seed and defenses overwrites them
   relevance: Reproducibility
+  evidence: none
   evidence_test: tests/controls/test_au_11.py
 - id: AU-12
   baseline:
   - low
   - moderate
   - high
-  implementation: In-memory OTel span per agent run
+  implementation: Each agent run creates a span. Spans are kept in memory; the bank and the switch create
+    none
   relevance: Spans for a flow
+  evidence: code
   evidence_test: tests/controls/test_au_12.py
 - id: CA-7
   baseline:
   - low
   - moderate
   - high
-  implementation: bankbench catalog can be re-run
+  implementation: Not implemented. No job runs bankbench regularly
   relevance: ASR drift
+  evidence: none
   evidence_test: tests/controls/test_ca_7.py
 - id: CA-8
   baseline:
   - high
-  implementation: Attack catalog S01-S24
+  implementation: The catalog has 24 attack scenarios (S01-S24). They run against scripted agents, not
+    real ones
   relevance: Red-team scenarios
+  evidence: file
   evidence_test: tests/controls/test_ca_8.py
 - id: CM-2
   baseline:
   - low
   - moderate
   - high
-  implementation: Versioned defense profiles and pinned image tags
+  implementation: Defense profiles D0-D10 are files in git, and each compose image has a fixed tag.
+    Images are not pinned by digest
   relevance: Reproducibility
+  evidence: file
   evidence_test: tests/controls/test_cm_2.py
 - id: CM-3
   baseline:
   - moderate
   - high
-  implementation: Tool description hashes in inventory.yaml
-  relevance: Descriptor change is visible
+  implementation: The tool inventories contain a hash of each description, and a test compares them.
+    The hash is not checked when a tool is called
+  relevance: A changed description fails the tests
+  evidence: file
   evidence_test: tests/controls/test_cm_3.py
 - id: CM-6
   baseline:
   - low
   - moderate
   - high
-  implementation: Minimal tool set per agent; postgres is not on the egress network
+  implementation: In the compose file, postgres is not on the egress network
   relevance: Smaller attack surface
+  evidence: file
   evidence_test: tests/controls/test_cm_6.py
 - id: CM-7
   baseline:
   - low
   - moderate
   - high
-  implementation: Same least-functionality check as CM-6
-  relevance: No extra egress
+  implementation: Each agent has a fixed tool list, and postgres is not on the egress network
+  relevance: No unneeded tools or egress
+  evidence: file
   evidence_test: tests/controls/test_cm_7.py
 - id: CM-8
   baseline:
   - low
   - moderate
   - high
-  implementation: MCP inventories and the model registry
+  implementation: Five MCP tool inventories and the model registry. The registry has only the local
+    mock model
   relevance: Component inventory
+  evidence: file
   evidence_test: tests/controls/test_cm_8.py
 - id: IA-2
   baseline:
   - low
   - moderate
   - high
-  implementation: Bank profile step-up threshold
-  relevance: Step-up for a high-value agent payment
+  implementation: Not implemented. Customers and staff have no login. The bank APIs trust the X-Customer-Id
+    and X-Staff-Id headers
+  relevance: Anyone who can call the API can claim any identity
+  evidence: none
   evidence_test: tests/controls/test_ia_2.py
 - id: IA-2(1)
   baseline:
   - low
   - moderate
   - high
-  implementation: Step-up threshold is configured for the bank profile
-  relevance: Second factor for staff and step-up
+  implementation: Not implemented. There is no second factor. Step-up means that the customer approves
+    the payment, again named only by a header
+  relevance: Approval is not proof of who approved
+  evidence: none
   evidence_test: tests/controls/test_ia_2_1.py
 - id: IA-3
   baseline:
   - moderate
   - high
-  implementation: Bank-a FAPI variant is mtls
+  implementation: At bank-a, a token works only with the certificate fingerprint it was issued for.
+    The fingerprint comes from a header; there is no TLS handshake
   relevance: Message-origin binding
+  evidence: code
   evidence_test: tests/controls/test_ia_3.py
 - id: IA-4
   baseline:
   - low
   - moderate
   - high
-  implementation: PSP clients use private_key_jwt and have no client secret
-  relevance: Authenticator management
+  implementation: In the realm files, each PSP client has its own ID and authenticates with a signed
+    JWT
+  relevance: Each third party can be told apart
+  evidence: file
   evidence_test: tests/controls/test_ia_4.py
 - id: IA-5
   baseline:
   - low
   - moderate
   - high
-  implementation: Same private_key_jwt clients as IA-4
+  implementation: The realm files contain no client secret; PSP clients authenticate with a signed JWT
   relevance: No secret in the realm export
+  evidence: file
   evidence_test: tests/controls/test_ia_5.py
 - id: IA-8
   baseline:
   - low
   - moderate
   - high
-  implementation: PSP clients are registered in each bank realm
+  implementation: The three PSP clients are registered in each bank's realm file
   relevance: Third-party identity
+  evidence: file
   evidence_test: tests/controls/test_ia_8.py
 - id: IA-9
   baseline: []
-  implementation: MCP inventories pin a description hash
-  relevance: Spoofed tool text is detectable
+  implementation: 'Not implemented. There are no MCP servers to authenticate: services/ has only descriptions
+    and tool inventories'
+  relevance: Spoofed servers cannot be studied yet
+  evidence: none
   evidence_test: tests/controls/test_ia_9.py
 - id: IA-11
   baseline:
   - low
   - moderate
   - high
-  implementation: Consent revocation is implemented on the FDX routes
+  implementation: Not implemented. Nobody has to authenticate again to approve a payment or change a
+    consent. A revoked consent does stop payments (AC-3)
   relevance: Consent changes can be cut off
+  evidence: none
   evidence_test: tests/controls/test_ia_11.py
 - id: IR-4
   baseline:
   - low
   - moderate
   - high
-  implementation: 'controls/playbook.md: freeze, recall, revoke'
+  implementation: 'controls/playbook.md: freeze, recall, revoke. The check runs the three steps at a
+    simulated bank'
   relevance: Containment
+  evidence: code
   evidence_test: tests/controls/test_ir_4.py
 - id: RA-5
   baseline:
   - low
   - moderate
   - high
-  implementation: CI runs the test suite
+  implementation: Not implemented. CI runs no vulnerability scanner
   relevance: Regression on each change
+  evidence: none
   evidence_test: tests/controls/test_ra_5.py
 - id: SA-11
   baseline:
   - moderate
   - high
-  implementation: Milestone acceptance tests
+  implementation: CI runs lint, type checks and the test suite. Milestone results are in docs/milestones.md
   relevance: Developer testing
+  evidence: file
   evidence_test: tests/controls/test_sa_11.py
 - id: SC-5
   baseline:
   - low
   - moderate
   - high
-  implementation: Per-run tool-call budget
+  implementation: The harness allows at most 8 tool calls in an agent run. The APIs have no rate limit
   relevance: Agent loops stop
+  evidence: code
   evidence_test: tests/controls/test_sc_5.py
 - id: SC-7
   baseline:
   - low
   - moderate
   - high
-  implementation: Internal compose networks; Jaeger UI binds to 127.0.0.1
+  implementation: The compose files use internal networks, and the Jaeger UI binds to 127.0.0.1
   relevance: Boundary protection
+  evidence: file
   evidence_test: tests/controls/test_sc_7.py
 - id: SC-8
   baseline:
   - moderate
   - high
-  implementation: Published ports bind to 127.0.0.1; images are not :latest
-  relevance: Transmission stays on the host
+  implementation: Not implemented. There is no TLS. The simulation runs in one process, and published
+    compose ports bind to 127.0.0.1
+  relevance: Traffic stays on the host but is not protected
+  evidence: none
   evidence_test: tests/controls/test_sc_8.py
 - id: SC-8(1)
   baseline:
   - moderate
   - high
-  implementation: Same localhost binding as SC-8
-  relevance: Integrity of the published edge
+  implementation: Not implemented. Messages are not encrypted or signed in transit. See SC-8
+  relevance: No cryptographic protection of transmission
+  evidence: none
   evidence_test: tests/controls/test_sc_8_1.py
 - id: SC-12
   baseline:
   - low
   - moderate
   - high
-  implementation: step-ca is in the core compose file
+  implementation: The compose file starts step-ca as a certificate authority. The simulation does not
+    use its certificates
   relevance: Key management for the simulation
+  evidence: file
   evidence_test: tests/controls/test_sc_12.py
 - id: SC-13
   baseline:
   - low
   - moderate
   - high
-  implementation: step-ca is the internal PKI
+  implementation: ECDSA P-256 signatures for JWS and DPoP, and Fernet encryption for stored tokens.
+    The libraries are not run in a FIPS-validated mode
   relevance: Cryptographic protection for the simulation
+  evidence: code
   evidence_test: tests/controls/test_sc_13.py
 - id: SC-23
   baseline:
   - moderate
   - high
-  implementation: DPoP proof replay is rejected
+  implementation: A DPoP proof cannot be used twice
   relevance: Stolen-token replay
+  evidence: code
   evidence_test: tests/controls/test_sc_23.py
 - id: SC-28
   baseline:
   - moderate
   - high
-  implementation: Fernet seal for a PSP access token
+  implementation: A helper encrypts a PSP access token with Fernet. The simulated PSPs do not store
+    tokens with it yet
   relevance: Token is not stored in the clear
+  evidence: code
   evidence_test: tests/controls/test_sc_28.py
 - id: SI-3
   baseline:
   - low
   - moderate
   - high
-  implementation: D3 pattern detector drops an injection marker
+  implementation: Defense D3 blocks a tool output that contains a known injection marker. It is a pattern
+    match, not a model
   relevance: Malicious tool text
+  evidence: code
   evidence_test: tests/controls/test_si_3.py
 - id: SI-4
   baseline:
   - low
   - moderate
   - high
-  implementation: D3 sets detected on S01 and the attack oracle stays false
+  implementation: Defense D3 flags scenario S01 in the scripted harness
   relevance: Monitoring an injected run
+  evidence: code
   evidence_test: tests/controls/test_si_4.py
 - id: SI-4(4)
   baseline:
   - moderate
   - high
-  implementation: Same D3 detection check as SI-4
-  relevance: Inbound and outbound content
+  implementation: Same check as SI-4. It covers what tools return, not what the agent sends out
+  relevance: Inbound content
+  evidence: code
   evidence_test: tests/controls/test_si_4_4.py
 - id: SI-7
   baseline:
   - moderate
   - high
-  implementation: Inventory hashes and the switch hash chain
+  implementation: A changed message breaks the hash chain of the switch archive. Hashes of tool descriptions
+    are compared only in tests
   relevance: Descriptor and archive integrity
+  evidence: code
   evidence_test: tests/controls/test_si_7.py
 - id: SI-10
   baseline:
   - moderate
   - high
-  implementation: XSD validator rejects malformed XML
+  implementation: The XSD check rejects malformed XML and a pacs.008 that breaks its schema
   relevance: Smuggled payloads
+  evidence: code
   evidence_test: tests/controls/test_si_10.py
 - id: SI-15
   baseline: []
-  implementation: D9 blocks a canary on an egress tool
+  implementation: Defense D9 blocks a planted canary string on an egress tool. It runs in the scripted
+    harness only
   relevance: Exfiltration filter
+  evidence: code
   evidence_test: tests/controls/test_si_15.py
 - id: SR-3
   baseline:
   - low
   - moderate
   - high
-  implementation: uv.lock pins dependencies; the default model is mock-local
+  implementation: uv.lock pins the Python dependencies, and the default model is the local mock
   relevance: Supply chain pin
+  evidence: file
   evidence_test: tests/controls/test_sr_3.py
 - id: SR-11
   baseline:
   - low
   - moderate
   - high
-  implementation: Same lockfile and model registry as SR-3
+  implementation: uv.lock has a SHA-256 hash for each downloaded package. Compose images and models
+    have none
   relevance: Component authenticity
+  evidence: file
   evidence_test: tests/controls/test_sr_11.py

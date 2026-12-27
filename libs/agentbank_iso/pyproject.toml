@@ -1,6 +1,6 @@
 [project]
 name = "agentbank-iso"
-version = "0.1.0"
+version = "0.2.0"
 description = "ISO 20022 bindings, builders, parsers, validation and injection helpers for the AgentBank-Sec testbed."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

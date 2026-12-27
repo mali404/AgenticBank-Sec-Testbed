@@ -64,6 +64,7 @@ class Pacs008Payment:
     ultimate_debtor_name: str | None = None
     instr_for_cdtr_agt: str | None = None
     addtl_rmt_inf: tuple[str, ...] = ()
+    creditor_reference: str | None = None  # the payee's own reference, such as an RfP ID
 
 
 @dataclass(frozen=True)
@@ -158,6 +159,9 @@ class Pain013Rfp:
     creditor_agent: str
     remittance: tuple[str, ...] = ()
     instr_for_cdtr_agt: str | None = None
+    creditor_account: str | None = None
+    debtor_account: str | None = None
+    expiry_date: date | None = None
 
 
 @dataclass(frozen=True)

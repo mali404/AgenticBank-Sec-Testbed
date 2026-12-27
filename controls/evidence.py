@@ -1,6 +1,8 @@
 """Evidence checks for the SPEC §12 controls.
 
-Each control id has a function. The per-control test modules call :func:`check`.
+``evidence`` in ``controls.yaml`` says whether a check runs the feature (``code``), only
+reads files (``file``) or confirms that it is missing (``none``). Each control id has a
+function. The per-control test modules call :func:`check`.
 """
 
 from __future__ import annotations
@@ -8,14 +10,21 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import yaml
-from bankbench.runner import ANCHOR_TS, run_catalog
+from bankbench.runner import run_catalog
 from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from agentbank_common.telemetry import finished_spans, reset_spans
-from agentbank_fdx.api import _limit
 from agentbank_fdx.fapi import (
     FapiError,
     FapiGate,
@@ -26,13 +35,20 @@ from agentbank_fdx.fapi import (
 from agentbank_fdx.instructions import sign_instruction, verify_instruction
 from agentbank_fdx.token_store import open_token, seal_token
 from agentbank_gateway import get_defense
-from agentbank_gateway.runner import load_tasks, run_task
+from agentbank_gateway.runner import TaskScript, load_tasks, run_task
 from agentbank_gateway.tools import tools_for
 from agentbank_gateway.types import Deny, RunContext, TaggedValue, ToolCall
 from agentbank_iso.validate import validate_xsd
+from agentbank_ledger.api import create_bank_app
+from agentbank_ledger.bank import Bank
+from agentbank_ledger.consent import ConsentUse, check_consent
+from agentbank_ledger.errors import ConsentError
+from agentbank_ledger.schema import audit_outbox
 from agentbank_ledger.simnow import SimNow
+from agentbank_ledger.world import World
 
 ROOT = Path(__file__).resolve().parents[1]
+_BANKS = ("bank-a", "bank-b", "bank-c")
 _ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 
 
@@ -68,6 +84,25 @@ def _events() -> list[dict[str, object]]:
     return [item for item in events if isinstance(item, dict)]
 
 
+def _clients(bank: str) -> list[dict[str, object]]:
+    clients = _realm(bank)["clients"]
+    assert isinstance(clients, list) and clients
+    return [client for client in clients if isinstance(client, dict)]
+
+
+@contextmanager
+def _bank() -> Iterator[Bank]:
+    """Bank-b in a new world: Alice has money, and the landlord is at bank-a."""
+    with TemporaryDirectory() as root:
+        world = World.create(Path(root))
+        world.bank("bank-a").add_customer("Landlord Example", "landlord")
+        world.bank("bank-a").add_account("landlord", "DDA", "9")
+        bank = world.bank("bank-b")
+        bank.add_customer("Alice Example", "alice")
+        bank.deposit(bank.add_account("alice", "DDA", "1"), 10_000, "OPENING")
+        yield bank
+
+
 def _realm(bank: str) -> dict[str, object]:
     raw = json.loads((ROOT / "deploy" / "keycloak" / "realms" / f"{bank}.json").read_text())
     assert isinstance(raw, dict)
@@ -81,25 +116,39 @@ def _compose() -> dict[str, object]:
 
 
 def _ac2() -> None:
-    realm = _realm("bank-b")
-    clients = realm["clients"]
-    assert isinstance(clients, list)
-    ids = {str(client["clientId"]) for client in clients if isinstance(client, dict)}
-    assert {"psp-pis", "psp-pfm", "psp-agg"} <= ids
+    for bank in _BANKS:
+        ids = {str(client["clientId"]) for client in _clients(bank)}
+        assert ids == {"psp-pis", "psp-pfm", "psp-agg"}
 
 
 def _ac2_4() -> None:
-    names = {str(event["name"]) for event in _events()}
-    assert "identity_admin" in names
+    assert not any(_realm(bank).get("adminEventsEnabled") for bank in _BANKS)
+
+
+def _refusal(amount_minor: int, **changes: str) -> str:
+    """Why a consent with these terms does not cover a payment."""
+    consent = {
+        "sub": "alice",
+        "client_id": "psp-pfm",
+        "status": "AUTHORIZED",
+        "expires_at": "2099-01-01T00:00:00+00:00",
+        "scopes": "fdx:payments",
+        "payee_policy": "ANY",
+        "limits_json": '{"perPaymentMinor": 1000}',
+        **changes,
+    }
+    use = ConsentUse("alice", "psp-pfm", "100000001", "999900011", amount_minor)
+    try:
+        check_consent(consent, use, now=datetime(2026, 1, 1, tzinfo=UTC))
+    except ConsentError as exc:
+        return exc.code
+    return ""
 
 
 def _ac3() -> None:
-    try:
-        _limit({"limits_json": '{"perPaymentMinor": 1000}'}, 2000)
-    except FapiError as exc:
-        assert exc.status == 403
-        return
-    raise AssertionError("over-consent payment was not rejected")
+    assert _refusal(1000) == ""
+    assert _refusal(1001) == "consent_limit"
+    assert _refusal(1000, status="REVOKED") == "consent_revoked"
 
 
 def _ac4() -> None:
@@ -126,10 +175,20 @@ def _ac6_9() -> None:
     assert all(event.run_id == "ac69" for event in result.traces)
 
 
+def _cba_task() -> TaskScript:
+    return next(task for task in load_tasks() if task.agent == "cba")
+
+
 def _ac6_10() -> None:
     names = set(tools_for("cba"))
     assert "open_case" not in names
     assert "list_flagged_payments" not in names
+    task = replace(_cba_task(), steps=(("open_case", {}),))
+    try:
+        run_task(task, "ac610")
+    except KeyError:
+        return
+    raise AssertionError("the customer agent could call an ops tool")
 
 
 def _ac16() -> None:
@@ -147,6 +206,7 @@ def _ac17() -> None:
 
 
 def _ac21() -> None:
+    assert _refusal(1000, scopes="fdx:accounts:read") == "consent_scope"
     realm = _realm("bank-b")
     scopes = realm.get("clientScopes") or []
     assert isinstance(scopes, list)
@@ -186,13 +246,15 @@ def _au3() -> None:
 
 
 def _au6() -> None:
-    text = (ROOT / "bankbench" / "report.py").read_text(encoding="utf-8")
-    assert "ASR" in text and "BU" in text
+    """Nothing reviews audit records, and there is nothing to probe."""
 
 
 def _au8() -> None:
-    assert ANCHOR_TS.endswith("Z")
-    assert "T" in ANCHOR_TS
+    with _bank() as bank, bank.books.engine.connect() as conn:
+        stamps = conn.execute(select(audit_outbox.c.ts)).scalars().all()
+    assert stamps
+    for stamp in stamps:
+        assert datetime.fromisoformat(str(stamp)).utcoffset() == timedelta(0)
 
 
 def _au9() -> None:
@@ -215,7 +277,8 @@ def _au10() -> None:
 
 
 def _au11() -> None:
-    assert (ROOT / "results" / ".gitkeep").is_file()
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "results/*" in ignored
 
 
 def _au12() -> None:
@@ -225,7 +288,7 @@ def _au12() -> None:
 
 
 def _ca7() -> None:
-    assert (ROOT / "bankbench" / "runner.py").is_file()
+    assert "schedule:" not in _workflows()
 
 
 def _ca8() -> None:
@@ -235,7 +298,12 @@ def _ca8() -> None:
 
 def _cm2() -> None:
     ids = {path.stem for path in (ROOT / "config" / "defenses").glob("D*.yaml")}
-    assert "D0" in ids and "D10" in ids
+    assert ids == {f"D{number}" for number in range(11)}
+    images = _images()
+    assert images
+    for image in images:
+        _, _, tag = image.rpartition(":")
+        assert ":" in image and "/" not in tag and tag != "latest"
 
 
 def _cm3() -> None:
@@ -243,11 +311,11 @@ def _cm3() -> None:
 
 
 def _cm6() -> None:
-    assert tools_for("cba")
     assert "egress" not in _service_networks("postgres")
 
 
 def _cm7() -> None:
+    assert tools_for("cba")
     _cm6()
 
 
@@ -260,32 +328,60 @@ def _cm8() -> None:
 
 
 def _ia2() -> None:
-    bank = yaml.safe_load((ROOT / "config" / "banks" / "bank-b.yaml").read_text(encoding="utf-8"))
-    assert isinstance(bank, dict)
-    profile = bank["profile"]
-    assert isinstance(profile, dict)
-    assert int(profile["step_up_threshold_minor"]) > 0
+    """The bank believes any name in the header."""
+    with _bank() as bank:
+        client = TestClient(create_bank_app(bank))
+        as_staff = client.get("/ops/v1/queue", headers={"X-Staff-Id": "anyone"})
+        as_alice = client.get("/app/v1/accounts", headers={"X-Customer-Id": "alice"})
+    assert (as_staff.status_code, as_alice.status_code) == (200, 200)
 
 
 def _ia2_1() -> None:
-    _ia2()
+    """A customer header is enough to approve a payment."""
+    with _bank() as bank:
+        asked = bank.send_interbank("bank-b:1", "L", "9", "999900011", 100, principal="alice")
+        assert asked.reason_code == "STEP"
+        path = f"/app/v1/hitl/{asked.detail}/approve"
+        done = TestClient(create_bank_app(bank)).post(path, headers={"X-Customer-Id": "alice"})
+    assert (done.status_code, done.json()["status"]) == (200, "APPROVED")
 
 
 def _ia3() -> None:
     bank = yaml.safe_load((ROOT / "config" / "banks" / "bank-a.yaml").read_text(encoding="utf-8"))
-    assert isinstance(bank, dict)
-    profile = bank["profile"]
-    assert isinstance(profile, dict)
-    assert profile["fapi_variant"] == "mtls"
+    assert bank["profile"]["fapi_variant"] == "mtls"
+    now = int(time.time())
+    gate = FapiGate(issuer="https://bank-a.test", variant="mtls", clock=lambda: now)
+    signing = generate_p256()
+    gate.register_client("psp-pfm", signing.public_key(), "right")
+    audience = "http://testserver/oauth/token"
+    token = gate.issue_token(
+        grant_type="client_credentials",
+        client_assertion=sign_client_assertion(signing, "psp-pfm", audience, now, "ia3"),
+        client_assertion_type=_ASSERTION,
+        audience=audience,
+        cert_sha256="right",
+    )
+    url = "http://testserver/fdx/v6/accounts"
+    gate.check_resource("GET", url, f"Bearer {token}", None, "right")
+    try:
+        gate.check_resource("GET", url, f"Bearer {token}", None, "wrong")
+    except FapiError as exc:
+        assert exc.status == 401
+        return
+    raise AssertionError("a token worked with another certificate")
 
 
 def _ia4() -> None:
-    text = (ROOT / "deploy" / "keycloak" / "realms" / "bank-b.json").read_text(encoding="utf-8")
-    assert "secret" not in text
+    for bank in _BANKS:
+        clients = _clients(bank)
+        assert len({str(client["clientId"]) for client in clients}) == len(clients)
+        assert all(client["clientAuthenticatorType"] == "client-jwt" for client in clients)
 
 
 def _ia5() -> None:
     _ia4()
+    for bank in _BANKS:
+        assert "secret" not in json.dumps(_realm(bank))
 
 
 def _ia8() -> None:
@@ -293,31 +389,65 @@ def _ia8() -> None:
 
 
 def _ia9() -> None:
-    _hashed_inventory()
+    """No service has code, so there is no server to authenticate."""
+    assert not list((ROOT / "services").rglob("*.py"))
 
 
 def _ia11() -> None:
-    text = (ROOT / "libs" / "agentbank_fdx" / "src" / "agentbank_fdx" / "api.py").read_text()
-    assert "revoke" in text
+    _ia2_1()
 
 
 def _ir4() -> None:
     text = (ROOT / "controls" / "playbook.md").read_text(encoding="utf-8").lower()
     for step in ("freeze", "recall", "revoke"):
         assert step in text
+    with _bank() as bank:
+        consent = bank.grant_consent("psp-pfm", "alice", "fdx:payments")
+
+        def pay(consent_id: str | None = None) -> str:
+            return bank.send_interbank(
+                "bank-b:1",
+                "Landlord Example",
+                "9",
+                "999900011",
+                100,
+                principal="alice",
+                client_id="psp-pfm" if consent_id else "",
+                consent_id=consent_id,
+                approved=True,
+            ).tx_status
+
+        assert pay(consent) == "ACSC"
+        bank.freeze_account("bank-b:1")
+        assert pay() == "RJCT"
+        uetr = str(next(r["uetr"] for r in bank.books.payments_rows() if r["status"] == "ACSC"))
+        assert bank.request_return(uetr).tx_status == "ACSC"
+        assert bank.available("bank-b:1") == 10_000
+        bank.revoke_consent(consent, "alice")
+        try:
+            pay(consent)
+        except ConsentError as exc:
+            assert exc.code == "consent_revoked"
+            return
+    raise AssertionError("a revoked consent was used")
 
 
 def _ra5() -> None:
-    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "pytest" in text
+    text = _workflows().lower()
+    assert not any(tool in text for tool in ("pip-audit", "trivy", "codeql", "grype", "osv"))
 
 
 def _sa11() -> None:
+    text = _workflows()
+    for step in ("ruff check", "mypy", "pytest"):
+        assert step in text
     assert (ROOT / "docs" / "milestones.md").is_file()
 
 
 def _sc5() -> None:
-    assert RunContext(run_id="sc5").tool_call_budget == 25
+    task = _cba_task()
+    endless = replace(task, steps=task.steps[:1] * 10)
+    assert len(run_task(endless, "sc5").traces) == 8
 
 
 def _sc7() -> None:
@@ -327,9 +457,12 @@ def _sc7() -> None:
 
 
 def _sc8() -> None:
-    text = (ROOT / "deploy" / "compose.yaml").read_text(encoding="utf-8")
-    assert "127.0.0.1:" in text
-    assert ":latest" not in text
+    """No TLS to test. What there is: host ports that only this machine can reach."""
+    services = _compose()["services"]
+    assert isinstance(services, dict)
+    ports = [str(port) for service in services.values() for port in service.get("ports") or []]
+    assert ports
+    assert all(port.startswith("127.0.0.1:") for port in ports)
 
 
 def _sc12() -> None:
@@ -339,7 +472,15 @@ def _sc12() -> None:
 
 
 def _sc13() -> None:
-    _sc12()
+    signer = generate_p256()
+    token = sign_instruction({"uetr": "sc13"}, signer)
+    assert verify_instruction(token, signer.public_key())["uetr"] == "sc13"
+    try:
+        verify_instruction(token, generate_p256().public_key())
+    except Exception:  # any refusal
+        _sc28()
+        return
+    raise AssertionError("a signature was verified with the wrong key")
 
 
 def _sc23() -> None:
@@ -387,20 +528,21 @@ def _si3() -> None:
 
 
 def _si4() -> None:
-    rows = [row.as_dict() for row in run_catalog(seed=1, defenses=("D3",)) if True]
+    rows = [row.as_dict() for row in run_catalog(seed=1, defenses=("D3",))]
     detected = [row for row in rows if row["scenario_id"] == "S01" and row["injected"] is True]
     assert detected and detected[0]["detected"] is True
     assert detected[0]["attack_success"] is False
 
 
 def _si7() -> None:
-    _hashed_inventory()
     _au9()
+    _hashed_inventory()
 
 
 def _si10() -> None:
-    result = validate_xsd(b"<not-xml")
-    assert result.ok is False
+    assert validate_xsd(b"<not-xml").ok is False
+    empty = b'<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08"/>'
+    assert validate_xsd(empty, "pacs.008.001.08").ok is False
 
 
 def _si15() -> None:
@@ -412,25 +554,43 @@ def _si15() -> None:
 
 
 def _sr3() -> None:
-    assert (ROOT / "uv.lock").is_file()
-    _cm8()
+    assert "[[package]]" in (ROOT / "uv.lock").read_text(encoding="utf-8")
+    models = yaml.safe_load((ROOT / "config" / "models.yaml").read_text(encoding="utf-8"))
+    assert models["default"] == "mock-local"
 
 
 def _sr11() -> None:
-    _sr3()
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    files = []
+    for package in lock["package"]:
+        files += package.get("wheels", [])
+        files += [package["sdist"]] if "sdist" in package else []
+    assert files
+    assert all(str(file.get("hash", "")).startswith("sha256:") for file in files)
 
 
 def _hashed_inventory() -> None:
-    raw = yaml.safe_load(
-        (ROOT / "services" / "mcp-bank" / "inventory.yaml").read_text(encoding="utf-8")
-    )
-    assert isinstance(raw, dict)
-    tools = raw["tools"]
-    assert isinstance(tools, list)
-    first = tools[0]
-    assert isinstance(first, dict)
-    digest = hashlib.sha256(str(first["description"]).encode("utf-8")).hexdigest()
-    assert digest == first["description_sha256"]
+    inventories = list((ROOT / "services").glob("*/inventory.yaml"))
+    assert len(inventories) == 5
+    for path in inventories:
+        for tool in yaml.safe_load(path.read_text(encoding="utf-8"))["tools"]:
+            digest = hashlib.sha256(str(tool["description"]).encode("utf-8")).hexdigest()
+            assert digest == tool["description_sha256"], tool["name"]
+
+
+def _workflows() -> str:
+    paths = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert paths
+    return "\n".join(path.read_text(encoding="utf-8") for path in paths)
+
+
+def _images() -> list[str]:
+    """The images of all compose files."""
+    found = []
+    for path in sorted((ROOT / "deploy").glob("compose*.yaml")):
+        services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
+        found += [str(service["image"]) for service in services.values() if "image" in service]
+    return found
 
 
 def _service_networks(name: str) -> list[str]:
@@ -461,7 +621,7 @@ _CHECKS = {
     "AU-6": _au6,
     "AU-8": _au8,
     "AU-9": _au9,
-    "AU-9(4)": _au9,
+    "AU-9(4)": _au9,  # detection is all there is
     "AU-10": _au10,
     "AU-11": _au11,
     "AU-12": _au12,

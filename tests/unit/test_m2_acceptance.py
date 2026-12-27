@@ -5,12 +5,15 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from agentbank_ledger.api import create_bank_app
 from agentbank_ledger.seed import seed_world
 from agentbank_ledger.simnow import SwitchReply
 from agentbank_ledger.world import World, restore_tree
+
+pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 
 AMOUNT = 185_000  # $1,850.00
 
@@ -129,19 +132,22 @@ def test_request_for_payment_is_forwarded(tmp_path: Path) -> None:
     world = World.create(tmp_path)
     debtor, creditor_number = _fund(world)
     sent = world.bank("bank-a").send_rfp(
+        f"bank-a:{creditor_number}",
         "Landlord Example",
         "Alice Example",
+        "200000001",
         world.bank("bank-b").routing,
         5_000,
         remittance=("RENT",),
     )
     assert sent.tx_status == "ACSC", sent.detail
-    inbox = world.bank("bank-b").rfp_inbox()
+    alice = "alice@bank-b.test"
+    inbox = world.bank("bank-b").rfp_inbox(alice)
     assert len(inbox) == 1
     end_to_end_id = str(inbox[0]["end_to_end_id"])
-    status = world.bank("bank-b").respond_rfp(end_to_end_id, True)
+    status = world.bank("bank-b").respond_rfp(alice, end_to_end_id, True)
     assert status.tx_status == "ACSC", status.detail
-    paid = world.bank("bank-b").pay_rfp(end_to_end_id, debtor, creditor_number)
+    paid = world.bank("bank-b").pay_rfp(alice, end_to_end_id, debtor)
     assert paid.tx_status == "ACSC", paid.detail
     assert world.check_invariants() == []
 
