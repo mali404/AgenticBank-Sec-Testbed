@@ -96,7 +96,7 @@ messages:
     charset_profile: latin
     max_tx_per_message: 1
     charge_bearer: SLEV
-    mandatory_fields: [MsgId, CreDtTm, NbOfTxs, PmtInfId, EndToEndId, Cdtr]
+    mandatory_fields: [MsgId, CreDtTm, NbOfTxs, PmtInfId, EndToEndId, Cdtr, CdtrAcct, DbtrAcct]
     free_text:
       - {label: "Cdtr/Nm", max_length: 140}
       - {label: "RmtInf/Ustrd", max_length: 140}

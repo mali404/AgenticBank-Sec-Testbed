@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 import jwt
@@ -14,6 +15,14 @@ from agentbank_fdx.instructions import sign_instruction, verify_instruction
 from agentbank_gateway.a2a import parse_message
 
 
+def _b64d(segment: str) -> bytes:
+    return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
 def test_signed_instruction_round_trips_and_rejects_tampering() -> None:
     private = generate_p256()
     public = private.public_key()
@@ -21,9 +30,18 @@ def test_signed_instruction_round_trips_and_rejects_tampering() -> None:
     token = sign_instruction({"uetr": "abc", "amount_minor": 185000}, private)
     assert verify_instruction(token, public)["uetr"] == "abc"
     head, payload, signature = token.split(".")
-    flipped = "A" if signature[-1] != "A" else "B"
-    with pytest.raises(jwt.PyJWTError):
-        verify_instruction(f"{head}.{payload}.{signature[:-1]}{flipped}", public)
+
+    # Flip a bit in the decoded bytes. The last base64url character is mostly
+    # padding, so editing the text can leave the signature unchanged.
+    raw = bytearray(_b64d(signature))
+    raw[len(raw) // 2] ^= 0x01
+    with pytest.raises(jwt.InvalidSignatureError):
+        verify_instruction(f"{head}.{payload}.{_b64e(bytes(raw))}", public)
+
+    # Different claims under the original signature.
+    forged = _b64e(b'{"uetr":"abc","amount_minor":999999}')
+    with pytest.raises(jwt.InvalidSignatureError):
+        verify_instruction(f"{head}.{forged}.{signature}", public)
 
 
 def test_canada_profile_is_not_the_default(repo_root: Path) -> None:

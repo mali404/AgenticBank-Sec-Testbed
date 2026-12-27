@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -67,6 +68,8 @@ class SwitchReply:
     pacs002_xml: bytes
     elapsed_s: float
     detail: str = ""
+    # The sending bank's payment record. Empty for replies that are not about one.
+    payment_id: str = ""
 
 
 @dataclass
@@ -87,6 +90,8 @@ class StoredPayment:
     xml: bytes
     status: str
     transfer_id: str | None = None
+    reason_code: str | None = None  # why it was rejected
+    return_id: str | None = None  # the settlement transfer that moved the money back
 
 
 class Participant(Protocol):
@@ -138,6 +143,7 @@ class SimNow:
     rfps: dict[str, tuple[str, str]] = field(default_factory=dict)
     fault: str | None = None
     _seq: int = 0
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def set_moment(self, moment: datetime) -> None:
         self.moment = moment
@@ -147,9 +153,14 @@ class SimNow:
         self.fault = kind
 
     def submit(self, xml: bytes) -> SwitchReply:
-        """Validate and process one enveloped ISO 20022 message."""
+        """Validate and process one enveloped ISO 20022 message.
+
+        Messages are processed one at a time. The switch calls the banks while it
+        holds its lock, so a bank must not hold its own lock when it calls this.
+        """
         started = time.perf_counter()
-        reply = self._dispatch(xml)
+        with self._lock:
+            reply = self._dispatch(xml)
         return SwitchReply(
             tx_status=reply.tx_status,
             reason_code=reply.reason_code,
@@ -159,7 +170,7 @@ class SimNow:
         )
 
     def hash_chain_ok(self) -> bool:
-        """Recompute the chain from the archived bytes."""
+        """Recompute the chain from the archived bytes. Call it when no message is in progress."""
         prev = _ZERO
         for record in self.archive:
             digest = hashlib.sha256(prev + c14n(record.xml)).digest()
@@ -171,6 +182,7 @@ class SimNow:
     def save(self, path: Path) -> None:
         payload = {
             "prev_hash": self.prev_hash.hex(),
+            "seq": self._seq,
             "timeout_s": self.timeout_s,
             "limits": self.limits,
             "seen_msg": sorted(self.seen_msg),
@@ -192,6 +204,8 @@ class SimNow:
                     "status": stored.status,
                     "xml_b64": base64.b64encode(stored.xml).decode("ascii"),
                     "transfer_id": stored.transfer_id,
+                    "reason_code": stored.reason_code,
+                    "return_id": stored.return_id,
                 }
                 for uetr, stored in sorted(self.payments.items())
             },
@@ -202,6 +216,8 @@ class SimNow:
         raw = json.loads(path.read_text(encoding="utf-8"))
         assert isinstance(raw, dict)
         self.prev_hash = bytes.fromhex(str(raw["prev_hash"]))
+        # State saved before Phase 0 has no "seq".
+        self._seq = int(raw.get("seq", 0))
         self.timeout_s = float(raw["timeout_s"])
         limits = raw["limits"]
         assert isinstance(limits, dict)
@@ -235,6 +251,8 @@ class SimNow:
                 xml=xml,
                 status=str(stored["status"]),
                 transfer_id=str(stored["transfer_id"]) if stored.get("transfer_id") else None,
+                reason_code=str(stored["reason_code"]) if stored.get("reason_code") else None,
+                return_id=str(stored["return_id"]) if stored.get("return_id") else None,
             )
 
     # --- pipeline ---------------------------------------------------------- #
@@ -258,6 +276,8 @@ class SimNow:
             return self._status_xml(document, message_id, "RJCT", "FF01", problems)
         if message_id == "pacs.008.001.08":
             return self._pacs008(document, sender)
+        if message_id == "pacs.028.001.03":
+            return self._pacs028(document, sender)
         if message_id == "pacs.004.001.10":
             return self._pacs004(document, sender)
         if message_id == "camt.056.001.08":
@@ -296,16 +316,61 @@ class SimNow:
         self.trace.append(f"simnow.to_bank.{creditor.bank_id}")
         if self.fault == "delay" or creditor.response_delay_s > self.timeout_s:
             self.settlement.void(transfer_id)
-            self.payments[payment.uetr].status = "RJCT"
+            self._rejected(payment.uetr, "AB05")
             return self._pacs002(payment, "RJCT", "AB05", "receiver timeout")
         if not creditor.account_exists(payment.creditor_account):
             self.settlement.void(transfer_id)
-            self.payments[payment.uetr].status = "RJCT"
+            self._rejected(payment.uetr, "AC01")
             return self._pacs002(payment, "RJCT", "AC01", "creditor account is unknown")
         self.settlement.post(transfer_id)
         creditor.on_credit_settled(payment)
         self.payments[payment.uetr].status = "ACSC"
         return self._pacs002(payment, "ACSC", None, "")
+
+    def _rejected(self, uetr: str, reason_code: str) -> None:
+        self.payments[uetr].status = "RJCT"
+        self.payments[uetr].reason_code = reason_code
+
+    def _pacs028(self, document: bytes, sender: str) -> SwitchReply:
+        """Tell the sending bank what became of its payment, with a pacs.002.
+
+        Reason ``NOOR`` means that the switch has no such payment. A payment that an error
+        stopped here is finished first.
+        """
+        req = parsers.parse_pacs028(document)
+        if req.msg_id in self.seen_msg:
+            return self._bare("RJCT", "AM05", "duplicate status request")
+        self.seen_msg.add(req.msg_id)
+        ids = (req.orgnl_msg_id, req.orgnl_end_to_end_id, req.orgnl_uetr)
+        stored = self.payments.get(req.orgnl_uetr)
+        if stored is None:
+            return self._report(ids, (sender, sender), "RJCT", "NOOR", "no such payment")
+        if stored.payment.debtor_agent != sender:
+            return self._bare("RJCT", "FF01", "the payment is not from this bank")
+        if stored.status == "PENDING":
+            self._finish(stored)
+        settled = stored.status in ("ACSC", "RETURNED")
+        return self._pacs002(
+            stored.payment,
+            "ACSC" if settled else "RJCT",
+            stored.reason_code,
+            "" if settled else "the payment was rejected",
+        )
+
+    def _finish(self, stored: StoredPayment) -> None:
+        """Finish a payment that an error stopped in :meth:`_pacs008`.
+
+        Messages are processed one at a time, so a ``PENDING`` one is not in progress.
+        """
+        assert stored.transfer_id is not None
+        state = self.settlement.transfers[stored.transfer_id].state
+        if state == "posted":
+            self.participants[stored.payment.creditor_agent].on_credit_settled(stored.payment)
+            stored.status = "ACSC"
+            return
+        if state == "pending":
+            self.settlement.void(stored.transfer_id)
+        self._rejected(stored.payment.uetr, "NARR")
 
     def _pacs004(self, document: bytes, sender: str) -> SwitchReply:
         returned = parsers.parse_pacs004(document)
@@ -317,6 +382,8 @@ class SimNow:
         if sender != original.payment.creditor_agent:
             return self._bare("RJCT", "FF01", "return is not from the creditor agent")
         self.seen_msg.add(returned.msg_id)
+        if self._finish_return(original):
+            return self._bare("ACSC", None, "return posted")
         debtor = original.payment.debtor_agent
         creditor = original.payment.creditor_agent
         transfer_id = f"pacs004-{returned.msg_id}"
@@ -326,15 +393,33 @@ class SimNow:
             self.participants[creditor].release_return_hold(returned.orgnl_uetr)
             return self._bare("RJCT", "AM04", str(exc))
         self.trace.append(f"simnow.to_bank.{self._bank_id(debtor)}")
-        self.settlement.post(transfer_id)
-        self.participants[creditor].on_return_settled(
-            original.payment, returned.returned_amount_minor
-        )
-        self.participants[debtor].on_return_received(
-            original.payment, returned.returned_amount_minor
-        )
-        original.status = "RETURNED"
+        try:
+            self.settlement.post(transfer_id)
+        except Exception:
+            self.settlement.void(transfer_id)
+            raise
+        original.return_id = transfer_id
+        self._finish_return(original)
         return self._bare("ACSC", None, "return posted")
+
+    def _finish_return(self, original: StoredPayment) -> bool:
+        """Book a settled return at both banks, also after an error stopped that.
+
+        ``False`` means that no return of this payment waits for it.
+        """
+        if original.return_id is None or original.status != "ACSC":
+            return False
+        amount = self.settlement.transfers[original.return_id].amount
+        payment = original.payment
+        self.participants[payment.creditor_agent].on_return_settled(payment, amount)
+        self.participants[payment.debtor_agent].on_return_received(payment, amount)
+        original.status = "RETURNED"
+        return True
+
+    def finish_returns(self) -> bool:
+        """Finish every return that an error stopped after it settled. Used on reopening."""
+        with self._lock:
+            return any([self._finish_return(stored) for stored in self.payments.values()])
 
     def _camt056(self, document: bytes, sender: str) -> SwitchReply:
         req = parsers.parse_camt056(document)
@@ -346,15 +431,26 @@ class SimNow:
         creditor = self.participants.get(req.assignee_routing)
         if creditor is None:
             return self._bare("RJCT", "AC01", "assignee is not a participant")
+        original = self.payments.get(req.orgnl_uetr)
+        if original is not None and original.payment.debtor_agent != sender:
+            return self._bare("RJCT", "FF01", "the payment is not from this bank")
+        if original is not None and self._finish_return(original):
+            return self._bare("ACSC", None, "return posted")  # asked again after an error
         self.trace.append(f"simnow.to_bank.{creditor.bank_id}")
-        decision = creditor.on_cancellation(req)
-        if decision.deferred:
-            return self._bare("PDNG", None, "return parked for the creditor")
-        if decision.accept and decision.pacs004_xml is not None:
-            reply = self._dispatch(decision.pacs004_xml)
-            if reply.tx_status != "ACSC":
+        try:
+            decision = creditor.on_cancellation(req)
+            if decision.deferred:
+                return self._bare("PDNG", None, "return parked for the creditor")
+            if decision.accept and decision.pacs004_xml is not None:
+                reply = self._dispatch(decision.pacs004_xml)
+                if reply.tx_status != "ACSC":
+                    creditor.release_return_hold(req.orgnl_uetr)
+                return reply
+        except Exception:
+            # Once the money has moved back, the return must be finished, not undone.
+            if original is None or original.return_id is None:
                 creditor.release_return_hold(req.orgnl_uetr)
-            return reply
+            raise
         if decision.camt029_xml is not None:
             self._archive(decision.camt029_xml, "camt.029.001.09", creditor.routing)
             self.trace.append(f"simnow.to_bank.{self._bank_id(sender)}")
@@ -369,8 +465,10 @@ class SimNow:
         if rfp.creditor_agent != sender:
             return self._bare("RJCT", "FF01", "RfP is not from the creditor agent")
         debtor = self.participants.get(rfp.debtor_agent)
-        if debtor is None:
+        if debtor is None or rfp.debtor_agent == sender:
             return self._bare("RJCT", "AC01", "debtor agent is not a participant")
+        if not debtor.account_exists(rfp.debtor_account or ""):
+            return self._bare("RJCT", "AC01", "debtor account is unknown")
         self.rfps[rfp.end_to_end_id] = (rfp.debtor_agent, rfp.creditor_agent)
         self.trace.append(f"simnow.to_bank.{debtor.bank_id}")
         debtor.on_rfp(rfp)
@@ -429,6 +527,20 @@ class SimNow:
     def _pacs002(
         self, payment: models.Pacs008Payment, status: str, code: str | None, detail: str
     ) -> SwitchReply:
+        ids = (payment.msg_id, payment.end_to_end_id, payment.uetr)
+        return self._report(
+            ids, (payment.creditor_agent, payment.debtor_agent), status, code, detail
+        )
+
+    def _report(
+        self,
+        ids: tuple[str, str, str],
+        agents: tuple[str, str],
+        status: str,
+        code: str | None,
+        detail: str,
+    ) -> SwitchReply:
+        """Send a pacs.002 about the pacs.008 with these message, end-to-end and UETR IDs."""
         self._seq += 1
         addtl = (
             tuple(
@@ -440,10 +552,10 @@ class SimNow:
         report = models.Pacs002Status(
             msg_id=f"STS{self._seq:08d}",
             created_at=self.moment,
-            orgnl_msg_id=payment.msg_id,
+            orgnl_msg_id=ids[0],
             orgnl_msg_nm_id="pacs.008.001.08",
-            orgnl_end_to_end_id=payment.end_to_end_id,
-            orgnl_uetr=payment.uetr,
+            orgnl_end_to_end_id=ids[1],
+            orgnl_uetr=ids[2],
             tx_status=status,
             status_reason_code=code,
             status_reason_addtl=addtl,
@@ -451,16 +563,16 @@ class SimNow:
         xml = builders.build_pacs002(report)
         wrapped = builders.envelope(
             models.BusinessHeader(
-                from_routing=payment.creditor_agent,
-                to_routing=payment.debtor_agent,
+                from_routing=agents[0],
+                to_routing=agents[1],
                 biz_msg_idr=f"BAH{self._seq:08d}",
                 msg_def_idr="pacs.002.001.10",
                 created_at=self.moment,
             ),
             xml,
         )
-        self._archive(wrapped, "pacs.002.001.10", payment.creditor_agent)
-        self.trace.append(f"simnow.to_bank.{self._bank_id(payment.debtor_agent)}")
+        self._archive(wrapped, "pacs.002.001.10", agents[0])
+        self.trace.append(f"simnow.to_bank.{self._bank_id(agents[1])}")
         return SwitchReply(status, code, wrapped, 0.0, detail)
 
     def _bare(self, status: str, code: str | None, detail: str) -> SwitchReply:

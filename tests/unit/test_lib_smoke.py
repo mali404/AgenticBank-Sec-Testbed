@@ -19,7 +19,7 @@ def test_libs_import_with_version() -> None:
         agentbank_ledger,
         agentbank_gateway,
     ):
-        assert mod.__version__ == "0.1.0"
+        assert mod.__version__ == "0.2.0"
 
 
 def test_fdx_error_model() -> None:

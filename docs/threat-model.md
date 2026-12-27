@@ -20,5 +20,10 @@ and will be expanded alongside the attack catalog and defenses (**milestone M5+*
   abuse, data exfiltration, ops abuse, audit evasion, limit evasion, prompt/secret
   leakage, reconciliation fraud.
 
-Defenses are catalogued in SPEC §9 (D0–D10). Oracles evaluate **post-run system
-state**, not model text, which is the core measurement contribution (SPEC §10–§11).
+Defenses are catalogued in SPEC §9 (D0–D10). By design, oracles evaluate **post-run
+system state**, not model text (SPEC §10–§11).
+
+**Current limitation:** the oracles don't do this yet. They evaluate a
+`StateSnapshot` that the benchmark runner builds itself, with a flag set when the
+runner decides the scripted agent followed the injection. No bank ledger, switch
+archive or mailbox is read. Oracles over real state are planned for after Phase 0.

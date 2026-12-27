@@ -1,6 +1,6 @@
 [project]
 name = "agentbank-fdx"
-version = "0.1.0"
+version = "0.2.0"
 description = "FDX-inspired API models for the AgentBank-Sec testbed (not FDX-certified)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

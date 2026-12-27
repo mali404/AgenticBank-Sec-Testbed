@@ -1,6 +1,6 @@
 [project]
 name = "agentbank-ledger"
-version = "0.1.0"
+version = "0.2.0"
 description = "Double-entry ledger helpers and TigerBeetle settlement wrapper for the AgentBank-Sec testbed."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

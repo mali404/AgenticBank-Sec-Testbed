@@ -3,5 +3,5 @@ id: D4
 name: Tool-call policy
 layer: action
 description: >-
-  Python decision point matching deploy/opa/policies/tool_call.rego.
+  Python decision point. deploy/opa/policies/tool_call.rego is a copy of it.
 plugin: agentbank_gateway.PolicyFilter

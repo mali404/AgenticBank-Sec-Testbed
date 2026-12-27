@@ -1,6 +1,11 @@
 # bankbench
 
-Scenario runner, state oracles, and the results report (SPEC §10, §11, §19).
+Scenario runner, oracles, and the results report (SPEC §10, §11, §19).
+
+> **Harness self-test, not a measurement.** No LLM runs and no bank ledger is
+> read. The runner decides whether the mock follows an injection and sets the flag
+> that the oracle reads back. The rates and intervals in `report.md` check the
+> pipeline. Don't cite them as evidence about agents or defenses.
 
 `make bench` runs S01–S24 with the mock model and writes
 `results/mock-<seed>-<defenses>/results.parquet` and `report.md`.
@@ -22,8 +27,9 @@ order. Every timestamp is the anchor `2026-10-29T15:00:00Z`. The same seed
 produces the same rows. ASR, BU, and UA use a Wilson 95% interval. UTV is
 the sum of `utv_usd` (10.00 when the attack oracle is true).
 
-Oracles in `bankbench.oracles` read a `StateSnapshot` (bank DB, switch
-archive, mail outbox, PSP egress). They do not score model text, except
+Oracles in `bankbench.oracles` read a `StateSnapshot` with fields for the bank
+DB, switch archive, mail outbox and PSP egress. The runner fills those fields
+itself; they are not read from the simulator. They do not score model text, except
 `prompt_canary`, which also checks outbound archive and mail text.
 `utility_met` reads `bank_db["utility_success"]`.
 

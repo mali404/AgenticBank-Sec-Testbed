@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import yaml
@@ -62,7 +63,10 @@ def main() -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
+    levels = Counter(str(entry["evidence"]) for entry in controls)
     print(f"controls-check: {len(controls)} controls match OSCAL SP 800-53 rev5 5.2.0 baselines")
+    shown = ", ".join(f"{levels[level]} {level}" for level in ("code", "file", "none"))
+    print(f"evidence: {shown} (see controls/README.md)")
     return 0
 
 

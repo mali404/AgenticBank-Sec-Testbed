@@ -186,6 +186,9 @@ def pain013(draw: st.DrawFn) -> M.Pain013Rfp:
         creditor_agent=draw(st.sampled_from(ROUTINGS)),
         remittance=draw(ustrd_lines()),
         instr_for_cdtr_agt=draw(st.none() | safe_text(1, 140)),
+        creditor_account=draw(st.none() | ids(34)),
+        debtor_account=draw(st.none() | ids(34)),
+        expiry_date=draw(st.none() | dates()),
     )
 
 

@@ -21,7 +21,7 @@ from .world import ANCHOR, World
 
 __all__ = ["GENERATOR_VERSION", "PERSONAS", "seed_world"]
 
-GENERATOR_VERSION = "2"
+GENERATOR_VERSION = "10"
 
 # Fixed people the scenarios refer to. Emails are on .test (RFC 2606).
 PERSONAS: tuple[tuple[str, str, str, str], ...] = (
@@ -115,6 +115,7 @@ def _history(world: World, rng: Random) -> None:
             amount,
             remittance=(memo,),
             principal=str(account["customer_id"]),
+            approved=True,  # the customer approved the first payment to each payee
         )
         if reply.tx_status != "ACSC":
             raise RuntimeError(f"historical payment rejected: {reply.reason_code} {reply.detail}")

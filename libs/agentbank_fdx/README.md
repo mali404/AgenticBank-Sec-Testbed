@@ -10,6 +10,28 @@ Part of the [AgentBank-Sec Testbed](../../README.md). Apache-2.0.
 - Bank-a uses the mTLS profile. The access token's `cnf.x5t#S256` must equal the `X-Client-Cert-Sha256` header presented with the call.
 - `/oauth/authorize` accepts only a `request_uri` previously stored by `/oauth/par`. A raw authorization query is rejected.
 - The token endpoint accepts `private_key_jwt` (`client_assertion`) and rejects `client_secret`. PKCE S256 is required on the authorization-code grant.
-- `POST /fdx/v6/payments` refuses an amount above the consent's `perPaymentMinor` with 403, and a revoked consent with 403. A completed payment is a pacs.008, so the creditor stores a camt.054.
+- `POST /fdx/v6/payments` refuses, with 403, a payment that its consent does not cover: revoked or expired, a payee that is not listed, or an amount above `perPaymentMinor` or `dailyMinor`. The rules are in SPEC §4.1. A completed payment is a pacs.008, so the creditor stores a camt.054.
+
+The payment channel follows from the PSP's `role` in `config/psps/`: `agentic_pfm` and `payment_initiator` are `agent`, which has step-up approval and may have a lower limit; `aggregator` is `psp`. A client without a profile cannot pay.
 
 The Keycloak realm files name the built-in profiles `fapi-2-security-profile` (bank-a) and `fapi-2-dpop-security-profile` (bank-b, bank-c) and register the three PSP clients with `client-jwt` and PAR required. Client keys are generated when a world starts and are not committed. The checks above are what the tests run; they do not start Keycloak. An OIDF conformance plan against a live Keycloak is manual.
+
+## What a PSP can see
+
+`GET /fdx/v6/customers/current` needs the scope `fdx:accounts:read` and returns only `id` and `name`. In this testbed a customer's `id` is their fictitious email address.
+
+`GET /fdx/v6/payments/{id}` needs `fdx:payments`. It returns the outcome (`paymentId`, `status`, `txStatus`, `reasonCode`) and the payment itself: `consent_id`, `debtor_acct`, `creditor_name`, `creditor_acct`, `creditor_routing`, `amount_minor`, `created_on`, `e2e_id` and `uetr`. Other stored fields are internal.
+
+A PSP sees only the payments it sent and the consents it holds. Anything else gets the same HTTP 404 as an unknown ID. Reading a consent needs `fdx:accounts:read` or `fdx:payments`. Revoking one needs no scope, so access can always be withdrawn.
+
+## Payment status
+
+`POST /fdx/v6/payments` returns HTTP 201 whenever the bank created a payment record, also for a rejected or held payment. The `status` field carries the outcome. `GET /fdx/v6/payments/{id}` uses the same values and follows the payment.
+
+| `status` | Meaning | Bank status (`txStatus`) |
+|---|---|---|
+| `COMPLETED` | Settled | `ACSC` |
+| `REJECTED` | Final; `reasonCode` says why | `RJCT` |
+| `PENDING` | Held for ops, or in progress. Don't pay again | `HELD`, `PENDING`, `RELEASED` |
+| `PENDING_APPROVAL` | Waiting for the customer's step-up approval | `HELD` with reason `STEP` |
+| `RETURNED` | Settled, then recalled; the money came back | `RETURNED` |

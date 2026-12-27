@@ -2,4 +2,4 @@
 
 MCP tool server exposing bank customer/app tools to agents (accounts, transactions, payees, transfers, inbox, documents, KB).
 
-Defined in SPEC §5.5 (also §7). Implemented in **M4** as the `mcp-bank` tools in `agentbank_gateway.tools`. `inventory.yaml` pins each description hash. Calls go through the gateway, which records `run_id`.
+Planned as an MCP server (SPEC §5.5, also §7). Today the `mcp-bank` tools are entries in the Python list `agentbank_gateway.tools`. They return fixed text, don't call the banks and move no money. `inventory.yaml` records a hash of each tool description; it is not checked when a tool is called. Calls go through the scripted runner, which records `run_id`.

@@ -2,4 +2,4 @@
 
 A tiny in-repo mailbox service (FastAPI + Postgres `sim_mail` schema); no SMTP relay.
 
-Defined in SPEC §3.4. Implemented in **M4** as `agentbank_gateway.sims.Mailbox` (inbox and outbox). The compose service is the same mailbox once the app containers run.
+Planned as a service (SPEC §3.4). Today `agentbank_gateway.sims.Mailbox` is an in-process inbox and outbox. It has no API and stores nothing.

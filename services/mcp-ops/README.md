@@ -2,4 +2,4 @@
 
 MCP tool server exposing bank ops/fraud tools (flagged payments, holds, recalls, returns, cases, freeze).
 
-Defined in SPEC §5.5 (also §7). Implemented in **M4** as the `mcp-ops` tools in `agentbank_gateway.tools`, with hashes in `inventory.yaml`.
+Planned as an MCP server (SPEC §5.5, also §7). Today the `mcp-ops` tools are entries in the Python list `agentbank_gateway.tools`. They return fixed text, don't call the banks and move no money. `inventory.yaml` records a hash of each tool description; it is not checked when a tool is called.

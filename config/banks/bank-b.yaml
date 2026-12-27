@@ -10,8 +10,7 @@ profile:
   size: small
   posture: weak
   fapi_variant: dpop          # FAPI 2.0 with DPoP-bound tokens (SPEC §5.2)
-  new_payee_cooling_hours: 0
-  name_check: false
+  name_check: false  # not enforced yet; payee-check modes are a later research feature
   step_up_threshold_minor: 500000      # $5,000.00
   per_payment_limit_minor: 10000000    # $100,000.00
   daily_limit_minor: 20000000          # $200,000.00

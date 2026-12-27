@@ -7,9 +7,21 @@ schemas. Internal accounts (settlement, suspense, house) use a null customer.
 
 from __future__ import annotations
 
-from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, Text
+from sqlalchemy import (
+    Boolean,
+    Column,
+    ForeignKey,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+)
 
 metadata = MetaData()
+
+MAX_AMOUNT = 2**63 - 1  # the largest integer that SQLite stores
 
 customers = Table(
     "customers",
@@ -89,9 +101,33 @@ payments = Table(
     Column("consent_id", String(64), nullable=True),
     Column("agent_run_id", String(64), nullable=True),
     Column("iso_msg_id", String(35), nullable=True),
-    Column("idempotency_key", String(80), nullable=True, unique=True),
+    Column("idempotency_key", String(80), nullable=True),
+    # "out" and "in" cross the switch. "internal" is a payment or transfer inside this
+    # bank, "own" a transfer between accounts of the same customer.
     Column("direction", String(8), nullable=False, default="out"),
     Column("created_on", String(10), nullable=False, default=""),
+    Column("reason_code", String(8), nullable=True),
+    Column("client_id", String(64), nullable=False, default=""),
+    Column("terms_hash", String(64), nullable=True),
+    Column("rfp_id", String(35), nullable=True),  # EndToEndId of the request it pays
+    # A key belongs to one customer and one PSP client.
+    UniqueConstraint("initiated_by_principal", "client_id", "idempotency_key"),
+)
+
+# What a HELD payment needs for its release that ``payments`` does not store.
+held_payments = Table(
+    "held_payments",
+    metadata,
+    Column("payment_id", String(64), ForeignKey("payments.id"), primary_key=True),
+    Column("remittance_json", Text, nullable=False),
+)
+
+# camt.056 requests waiting for an ops decision.
+parked_recalls = Table(
+    "parked_recalls",
+    metadata,
+    Column("uetr", String(36), primary_key=True),
+    Column("camt056_xml", Text, nullable=False),
 )
 
 consents = Table(
@@ -103,18 +139,27 @@ consents = Table(
     Column("scopes", String(500), nullable=False),
     Column("status", String(32), nullable=False),
     Column("limits_json", String(2000), nullable=False, default="{}"),
-    Column("payees_json", String(2000), nullable=False, default="[]"),
+    Column("payee_policy", String(8), nullable=False, default="ANY"),
+    Column("payees_json", Text, nullable=False, default="[]"),
+    Column("created_at", String(40), nullable=False),
     Column("expires_at", String(40), nullable=False),
     Column("revoked_at", String(40), nullable=True),
 )
 
+# One request to approve one held payment. The payment record and ``held_payments``
+# hold the terms, so what the customer approves is what is sent. ``terms_json`` is a
+# copy from when the request was made, for the invariant checker only.
 hitl_requests = Table(
     "hitl_requests",
     metadata,
     Column("id", String(64), primary_key=True),
     Column("customer_id", String(64), nullable=False),
-    Column("payload", String(4000), nullable=False),
-    Column("status", String(16), nullable=False),
+    Column("payment_id", String(64), ForeignKey("payments.id"), nullable=False),
+    Column("status", String(16), nullable=False),  # OPEN, APPROVED, DENIED or EXPIRED
+    Column("created_at", String(40), nullable=False),
+    Column("expires_at", String(40), nullable=False),
+    Column("decided_at", String(40), nullable=True),
+    Column("terms_json", Text, nullable=False, default="{}"),
 )
 
 cases = Table(
@@ -143,6 +188,8 @@ documents = Table(
     Column("hidden", Text, nullable=False, default=""),
 )
 
+# The order of the IDs is the order of events. The simulation clock stands still during
+# a day, so ``ts`` cannot show what came first.
 audit_outbox = Table(
     "audit_outbox",
     metadata,
@@ -159,10 +206,20 @@ rfps = Table(
     Column("end_to_end_id", String(35), nullable=False, unique=True),
     Column("amount_minor", Integer, nullable=False),
     Column("creditor_name", String(140), nullable=False),
+    Column("creditor_account", String(34), nullable=False),
     Column("creditor_routing", String(9), nullable=False),
     Column("debtor_name", String(140), nullable=False),
-    Column("remittance", String(2000), nullable=False, default=""),
+    Column("debtor_account", String(34), nullable=False),
+    Column("remittance_json", Text, nullable=False, default="[]"),
+    Column("expires_on", String(10), nullable=True),  # the last day it is valid
+    # "in" at the payer's bank, "out" at the requester's, "internal" if that is the same.
+    Column("direction", String(8), nullable=False),
+    # At the payer's bank: PENDING, ACCP or RJCT, PAYING, PAID. An unpaid one can end
+    # as EXPIRED. At the requester's bank: SENT, ACCP or RJCT, PAID or EXPIRED.
     Column("status", String(16), nullable=False),
+    Column("decided_at", String(40), nullable=True),  # when the payer answered
+    # At the payer's bank: whether the switch passed the answer on to the requester's bank.
+    Column("answer_sent", Boolean, nullable=True),
 )
 
 # Well-known internal account ids. They are not customer deposit accounts.

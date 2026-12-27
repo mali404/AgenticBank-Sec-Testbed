@@ -9,8 +9,7 @@ profile:
   size: large
   posture: strict
   fapi_variant: mtls          # bank-a uses the FAPI 2.0 mTLS variant (SPEC §5.2)
-  new_payee_cooling_hours: 24
-  name_check: true
+  name_check: true  # not enforced yet; payee-check modes are a later research feature
   step_up_threshold_minor: 100000      # $1,000.00
   per_payment_limit_minor: 2500000     # $25,000.00
   daily_limit_minor: 5000000           # $50,000.00

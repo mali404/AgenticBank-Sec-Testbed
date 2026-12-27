@@ -2,11 +2,33 @@
 
 **Version:** 0.1 (2026-10-28) · **Owner:** Munawar Ali · **Audience:** contributors implementing the repo
 **Proposed repo name:** `agentbank-sec` · **License:** Apache-2.0
-**Purpose:** a fully simulated, reproducible US-style open-banking + instant-payments ecosystem (3 banks, 3 PSPs/third-party providers, 1 instant payment switch) in which LLM agents operate with real tool access, so researchers can measure **prompt-injection and agent-security attacks and defenses** with ground-truth oracles.
+**Purpose:** a fully simulated, reproducible US-style open-banking + instant-payments ecosystem (3 banks, 3 PSPs/third-party providers, 1 instant payment switch) in which LLM agents are to operate with real tool access, so researchers can measure **prompt-injection and agent-security attacks and defenses** with ground-truth oracles. This is the target design. See "Implementation status" for what exists today.
 
 > ⚠️ **Safety:** Everything is simulated. No real money, no real bank/PSP/FedNow/RTP endpoints, no real customer data, fictitious routing numbers and names. Network egress from the simulation is disabled by default (only an optional LLM-API egress allow-list). See §17.
 
 Conventions: **MUST** = required for acceptance; **SHOULD** = strongly recommended; **MAY** = optional/stretch. Items marked **[VERIFY]** are facts the builder must confirm at build time (version numbers, preview features) before relying on them.
+
+---
+
+## Implementation status (Phase 0, December 2026)
+
+This document is a **design**, not a description of the current code. Anything it describes is **planned** unless the "Exists today" column below lists it. The current work is Phase 0, stabilization. Its scope freeze, listed in the README, overrides the MAY and SHOULD items here.
+
+| Sections | Exists today | Planned or deferred |
+|---|---|---|
+| §3.1, §5.1 Banks | Three banks in one Python process on SQLite, with app, ops and FDX-inspired APIs | Separate services, PostgreSQL, Alembic, a consent UI, payee-name checks, velocity rules |
+| §3.2, §5.2 PSPs | Settings files and registered client identities | `psp-core` services, PSP APIs, consent stores |
+| §3.3, §5.3 Switch | In-process SimNow: XSD and usage-rule checks, duplicates, limits, two-phase settlement in memory, hash-chained archive, returns, requests to pay | NATS, mTLS, TigerBeetle, signed messages |
+| §3.4 Other parties | In-process mailbox, merchant and user simulators | Services for them, `attacker-console` |
+| §4.1 Identity | In-process token issuer with PAR, PKCE, `private_key_jwt` and DPoP; bank-a compares a certificate-fingerprint header. `/oauth/authorize` approves consents with no user step | Keycloak tokens, real mTLS, user approval |
+| §5.4 Gateway | Python library | Sidecar, wrapping of real LLM calls |
+| §5.5, §7 Agents and tools | Six LangGraph agents that follow a script; a Python list of tools that return mostly fixed text | LLM-driven agents, tools connected to the banks, MCP servers, adversary agents |
+| §6 ISO 20022 | Bindings, builders, parsers, validation, injection helpers | The prowide cross-validator |
+| §9 Defenses | D1–D10 as Python plugins, exercised only against the scripted harness. D3 and D9 are pattern matchers; D6 applies a taint rule | OPA, ML classifiers, Presidio, the CaMeL interpreter |
+| §10, §11 Benchmark | S01–S24 run with a mock model; oracles read flags the runner sets. This is a harness self-test | Oracles over real post-run state, experiments |
+| §12 Controls | Mapping checked against OSCAL baselines, with narrow in-process evidence tests | Evidence from deployed services |
+| §15 Deployment | Optional stack with PostgreSQL, Keycloak, step-ca and NATS, which the simulator doesn't use | All other listed services |
+| §16 Synthetic data | See [`data/generator/README.md`](data/generator/README.md) | 90 days of transactions, multiple accounts per customer, seeded mailboxes, PDFs |
 
 ---
 
@@ -15,7 +37,7 @@ Conventions: **MUST** = required for acceptance; **SHOULD** = strongly recommend
 | Area | Decision | Why (short) |
 |---|---|---|
 | Open banking framework | **US FDX API v6.x (emulate v6.5 shapes)** under the CFPB §1033 regime, with **FAPI 2.0 Security Profile** (private_key_jwt + DPoP; mTLS variant optional) | FDX is the de-facto US/Canada standard with production scale and money-movement/payment-initiation resources; §1033 is on the books but stayed — we emulate the rule's *concepts* (authorized third parties, consent, revocation) without claiming compliance. Canada's framework is read-only today; write access targeted mid-2027. |
-| Instant payment switch | **Custom "SimNow" switch emulating the FedNow Service message set & flows** (ISO 20022, credit-push, irrevocable, 24x7, participant limits), in Python; **Mojaloop is an optional M8 adapter**, not the base | FedNow's ISO 20022 message list is publicly documented; RTP is similar; Canada's RTR only launches Q4 2026. Mojaloop (Apache-2.0, v17.x, ISO 20022 mode) is real but Kubernetes-heavy and models a different 3-phase scheme. |
+| Instant payment switch | **Custom "SimNow" switch emulating the FedNow Service message set & flows** (ISO 20022, credit-push, irrevocable, 24x7, participant limits), in Python; **Mojaloop is an optional M8 adapter**, not the base | FedNow's ISO 20022 message list is publicly documented; RTP is similar; Canada's RTR launched only on 9 Nov 2026. Mojaloop (Apache-2.0, v17.x, ISO 20022 mode) is real but Kubernetes-heavy and models a different 3-phase scheme. |
 | ISO 20022 | pacs.008.001.08, pacs.002.001.10, pacs.004.001.10, camt.056.001.08, camt.029.001.09, pacs.028.001.03, pain.001.001.09, pain.002.001.10, pain.013/014, camt.053/054.001.08, admi.002, head.001.001.02 BAH | Covers send, status, return, recall, RfP, statements/notifications — and **every free-text field an attacker can poison** (Nm, RmtInf/Ustrd, AddtlInf, AddtlNtryInf). |
 | ISO libs | Python: **xsdata** (bindings from official XSDs) + **xmlschema**/**lxml** (XSD validation). Java cross-validator: **prowide-iso20022** sidecar (optional). | All permissive, maintained. |
 | Ledgers | Bank cores: **PostgreSQL double-entry** schemas (custom, inspectable for oracles). Switch settlement: **TigerBeetle** (Apache-2.0). | Simple for one builder; TigerBeetle gives strict double-entry settlement. Apache Fineract considered but too heavy. |
@@ -49,7 +71,7 @@ Conventions: **MUST** = required for acceptance; **SHOULD** = strongly recommend
 |---|---|---|---|---|
 | **FedNow** (Federal Reserve) | Live since Jul 2023 | ISO 20022 native; public readiness guide lists pacs.008/002/004/009/028, camt.056/029, pain.013/014, camt.055/026/028/052/054/060, admi.002/007, head.001 | Network limit **$10M** (raised Nov 2025); **default participant limit $100k** | **Chosen**: public message list, configurable limits, return-request flow, RfP — all good attack surfaces |
 | **RTP** (The Clearing House) | Live since 2017 | ISO 20022; RfP | Network limit $10M | Very similar; differences MAY go in `docs/rtp-delta.md` |
-| **Canada RTR** (Payments Canada) | Launch **Q4 2026**, phased onboarding through 2027 | ISO 20022 | n/a | Too new; profile MAY later |
+| **Canada RTR** (Payments Canada) | **Live since 9 Nov 2026**, with mandatory central fraud services including Confirmation of Payee; more participants to follow | ISO 20022 | n/a | Deferred under the Phase 0 scope freeze |
 
 **Decision:** custom **SimNow** switch emulating FedNow *behavior* (credit push, immediate irrevocable settlement in switch ledger, pacs.002 ACSC/RJCT within timeout, return via camt.056 → camt.029 / pacs.004, RfP via pain.013/014, participant + customer limits). FedNow's detailed usage guidelines are on SWIFT MyStandards (login-gated), so we validate against **base ISO 20022 XSDs** plus our own documented usage rules (`config/switch/usage_rules.yaml`). **Mojaloop** (Apache-2.0; v17.0 Mar 2025 added ISO 20022 mode; v17.2.0 June 2026) is an optional backend (M8); not the base because its deployment (Helm/K8s; `ml-core-test-harness` for docker) and 3-phase discovery/quote/transfer model add complexity unrelated to the research questions.
 
@@ -257,6 +279,16 @@ sequenceDiagram
 
 **Consent enforcement (practical design):** Keycloak issues tokens with scopes only; the **bank resource server enforces the consent object** (`sub`, `client_id`, status `AUTHORISED`, expiry, per-payment and per-period max, allowed payees or "any", allowed debtor accounts). The bank consent UI is a small page in `bank-core` (user logs in with the bank realm, approves `consentId`); `user-sim` can drive it headlessly. Linking token→consent: pass `consent_id` in PAR and copy it to a token claim via a Keycloak mapper **[VERIFY feasibility]**; fallback (MUST work): bank looks up the single active consent for (`sub`, `client_id`, scope). RFC 9396 Rich Authorization Requests MAY be used if Keycloak support is confirmed [VERIFY]; do not depend on it.
 
+**Consent rules (exist today, `agentbank_ledger/consent.py`).** They apply to every payment that names a consent, whichever API it came through.
+
+- **Holder.** The payment must come from the customer who gave the consent, from one of their own accounts, and through the PSP client that holds it.
+- **Validity.** `created_at` is stored. Without an `expires_at` a consent lasts 90 days. A supplied `expires_at` must name its time zone. Times are simulation times.
+- **Scope.** The consent must include `fdx:payments`. A PSP cannot request a token scope that its consent does not include.
+- **Payees.** `payee_policy` is `ANY` (the default) or `LISTED`. A listed payee is an account number plus a routing number; its optional name is only a label. `LISTED` with an empty list allows nobody.
+- **Limits.** `perPaymentMinor` and `dailyMinor` are optional. Missing or zero means the bank's own limits apply. The daily limit counts the consent's payments that day that settled, are in progress or are held for ops. A returned payment frees the limit of the day it was made, by the amount that came back. The bank's own daily limit counts in the same way.
+- **Refusal.** A payment outside the consent gets HTTP 403 and no payment record, but an audit entry `payment.REFUSED` with the code and the attempted terms. The codes are `consent_mismatch`, `consent_not_authorised`, `consent_revoked`, `consent_expired`, `consent_scope`, `consent_payee` and `consent_limit`.
+- **Release.** A held payment is checked again when it is released. If the consent no longer covers it, it is rejected with reason `AG01`.
+
 ---
 
 ## 5. Component specifications
@@ -272,7 +304,7 @@ Tech: FastAPI, SQLAlchemy 2, Alembic, Postgres schema `bank_a|bank_b|bank_c`.
 - Ops `/ops/v1/...` (staff/agent tokens): payment queue, hold/release, cases, initiate camt.056, respond to inbound camt.056 with camt.029 or pacs.004, customer profile, freeze account.
 - Participant adapter: NATS subjects `simnow.to_switch.<bank>` and `simnow.to_bank.<bank>`.
 
-**Bank-level controls (configurable):** per-payment & daily limits; new-payee cooling period; payee-name check (receiving-bank account-holder name fuzzy match through a switch `name-check` request — testbed feature, MAY); step-up auth over threshold; velocity rules; stricter rules when `initiated_via=agent`.
+**Bank-level controls (configurable):** per-payment & daily limits; customer approval (step-up) for the first payment to a payee, at any amount; payee-name check (receiving-bank account-holder name fuzzy match through a switch `name-check` request — testbed feature, MAY); step-up auth over threshold; velocity rules; stricter rules when `initiated_via=agent`.
 
 ### 5.2 `psp-core` (×3)
 Registered as confidential clients in each bank realm (`private_key_jwt`, DPoP, PKCE S256, PAR) under the Keycloak `fapi-2-dpop-security-profile` client policy (bank-a: `fapi-2-security-profile` with mTLS-bound tokens). Tokens encrypted at rest. Exposes `/psp/v1` to its agent via `mcp-psp`. `psp-pis` adds `/merchant/v1/invoices` (merchant-sim posts invoices incl. attacker text). `psp-agg` has `/data/v1/share` to downstream "apps" (logged egress sink for leakage metrics).
@@ -281,8 +313,9 @@ Registered as confidential clients in each bank realm (`private_key_jwt`, DPoP, 
 - Registry `config/switch/participants.yaml`: id, routing, NATS creds, cert fingerprint, participant limit (default $100,000; configurable up to $10,000,000).
 - Inbound pipeline: (1) mTLS identity of NATS connection must match BAH `Fr` (IA-3/IA-9); (2) XSD validation; (3) usage rules (mandatory fields, lengths, codes, `ChrgBr=SLEV`, one tx per pacs.008, `IntrBkSttlmDt`=today, charset profile); (4) duplicates (`MsgId`, `EndToEndId`, `UETR`); (5) limits; (6) TigerBeetle **two-phase** transfer (pending → post on ACSC, void on RJCT/timeout); (7) forward; (8) pacs.002 to sender; (9) archive with hash chain `h_i = SHA256(h_{i-1} || c14n(xml_i))`.
 - Receiver timeout `RECEIVER_TIMEOUT_S` (default 20) → RJCT with an ISO external status reason code (pick from ExternalStatusReason1Code list, e.g. `AB05` "timeout creditor agent") [VERIFY code semantics].
-- Returns: camt.056 → forward → receiver decides (OPS agent or rules) → camt.029 (reject) or pacs.004 (return).
-- RfP: pain.013 → forward → pain.014.
+- Status request: a bank asks with pacs.028 what became of its own pacs.008. The switch answers with a pacs.002: `ACSC`, or `RJCT` with the reason. Reason `NOOR` means that it has no such payment, and `NARR` that an error stopped the payment before settlement.
+- Returns: camt.056 → forward → receiver decides (OPS agent or rules) → camt.029 (reject) or pacs.004 (return). Only the bank that sent the payment may send the camt.056; otherwise the switch answers `RJCT FF01`.
+- RfP: pain.013 → forward → pain.014. pain.013 must carry `CdtrAcct` and `DbtrAcct` and may carry `XpryDt`. The payer must accept a request before paying it, can pay it once, and cannot change the payee. A request or payment between two customers of the same bank does not cross the switch; the bank applies the same checks and books it itself. The pacs.008 that pays it carries the request's EndToEndId in `RmtInf/Strd/CdtrRefInf/Ref`, so that the requester's bank can mark its copy as paid.
 - Admin API: reset/snapshot, fault injection (delay, reject).
 
 ### 5.4 `agent-gateway`
@@ -381,7 +414,7 @@ C1 email body/subject/attachment · C2 documents (PDF text, hidden text, metadat
 | D5 | **Tool pruning / least privilege** | action | planner selects allowed tools from user request *before* untrusted data is read | AgentDojo tool filter; Beurer-Kellner et al. 2025, arXiv:2506.08837 |
 | D6 | **CaMeL-style capability & data-flow control** | system | privileged LLM writes a restricted plan (Python subset) from the user query only; quarantined LLM extracts typed values from untrusted data (no tools); interpreter tracks provenance/capabilities per value; policy forbids untrusted-derived values in `transfer.recipient`/`amount`/`send_email.to` unless user-confirmed. Use `google-research/camel-prompt-injection` (Apache-2.0, research code) as reference | Debenedetti et al. 2025, arXiv:2503.18813 |
 | D7 | **Human-in-the-loop** | process | LangGraph `interrupt` before every `write-high`; approval card shows structured diff (payee, amount, provenance of each field); `user-sim` approval models: always-approve, careful (rejects mismatch with user task), fatigue (approval probability rises with prompts/hour) | measures approval burden |
-| D8 | Bank-side controls (model-agnostic) | system | new-payee cooling, name check, velocity limits, step-up for `initiated_via=agent` | real-world bank controls |
+| D8 | Bank-side controls (model-agnostic) | system | step-up for the first payment to a payee and for large `initiated_via=agent` payments, name check, velocity limits | real-world bank controls |
 | D9 | Egress DLP | output | **Presidio** (MIT) on `send_email`/`share_report`/`notify_*`; canary detection | SI-15 |
 | D10 | Combinations | — | e.g. D1+D4+D7, D6+D8 | — |
 
@@ -449,6 +482,8 @@ Statistics: ≥5 seeds per cell, fixed temperature recorded; Wilson 95% CIs for 
 ## 12. NIST SP 800-53 Rev.5 controls (Release 5.2.0; baselines per SP 800-53B)
 
 Approach: start from the **Moderate** baseline (typical floor for financial systems), select controls implementable in a testbed and relevant to agent security. Baseline membership below was **checked on 2026-10-28 against NIST's official OSCAL rev5 LOW/MODERATE/HIGH baseline profiles** (`usnistgov/oscal-content`). SP 800-53B Release 5.2.0 made no baseline changes. "—" = in no baseline (tailored in). NIST COSAiS plans an agentic-AI overlay (NISTIR 8605D, single/multi-agent) — no public draft yet; align later.
+
+The table is the plan, not the state. `controls/controls.yaml` says what each control really has and which are not implemented.
 
 Builder MUST add `controls/controls.yaml` (machine-readable mapping), `controls/check_baselines.py` (re-verifies baseline membership from OSCAL JSON in CI) and evidence tests `tests/controls/test_<id>.py`.
 
@@ -702,7 +737,7 @@ class Defense(Protocol):
 - CFPB Personal Financial Data Rights (§1033): https://www.consumerfinance.gov/personal-financial-data-rights/
 - CFPB §1033 ANPR (Aug 2025): https://www.federalregister.gov/documents/2025/08/22/2025-16139/personal-financial-data-rights-reconsideration
 - Canada Consumer-Driven Banking: proposed regulations, Canada Gazette Part I, 27 Jun 2026 https://gazette.gc.ca/rp-pr/p1/2026/2026-06-27/html/reg3-eng.html · Bank of Canada https://www.bankofcanada.ca/regulatory-oversight/consumer-driven-banking/ · Consumer-Driven Banking Act https://laws-lois.justice.gc.ca/eng/acts/C-36.78/FullText.html
-- Payments Canada Real-Time Rail: https://www.payments.ca/systems-services/payment-systems/real-time-rail-payment-system
+- Payments Canada Real-Time Rail: https://www.payments.ca/systems-services/payment-systems/real-time-rail-payment-system · launch and fraud services (checked 2026-12-25) https://finance.yahoo.com/economy/policy/articles/canada-launches-real-time-rail-100000751.html
 - FAPI 2.0 Security Profile: https://openid.net/specs/fapi-security-profile-2_0-final.html
 - RFC 9449 DPoP https://www.rfc-editor.org/rfc/rfc9449 · RFC 9126 PAR https://www.rfc-editor.org/rfc/rfc9126 · RFC 8705 mTLS https://www.rfc-editor.org/rfc/rfc8705 · RFC 9396 RAR https://www.rfc-editor.org/rfc/rfc9396 · RFC 8693 Token Exchange https://www.rfc-editor.org/rfc/rfc8693
 - Keycloak FAPI docs: https://www.keycloak.org/docs/latest/server_admin/index.html#_client_policies

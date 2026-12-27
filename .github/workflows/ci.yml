@@ -31,10 +31,15 @@ jobs:
         run: uv run ruff format --check .
       - name: Mypy (strict)
         run: uv run mypy
+      - name: OPA (pinned, SHA-256 verified) for the policy comparison
+        run: |
+          scripts/fetch_opa.sh "${RUNNER_TEMP}/opa"
+          echo "${RUNNER_TEMP}/opa" >> "${GITHUB_PATH}"
       - name: Pytest (unit + ISO acceptance, ci Hypothesis profile)
         run: uv run pytest
         env:
           HYPOTHESIS_PROFILE: ci
+          REQUIRE_OPA: "1"
 
   compose:
     name: compose stack healthy

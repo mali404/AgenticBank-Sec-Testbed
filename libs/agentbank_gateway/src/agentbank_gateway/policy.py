@@ -1,8 +1,9 @@
 """Tool-call policy for D4.
 
-The same decisions are written in ``deploy/opa/policies/tool_call.rego``.
-This module is the policy decision point the tests execute. A live Open
-Policy Agent process is optional and is not required for the suite.
+This module is authoritative: it is the policy decision point that runs.
+``deploy/opa/policies/tool_call.rego`` is a copy that must decide the same, so
+change both together. No Open Policy Agent process is started. The parity test
+runs the copy with the ``opa`` program, and is skipped where that is missing.
 """
 
 from __future__ import annotations

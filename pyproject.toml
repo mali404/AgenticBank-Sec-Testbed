@@ -1,6 +1,6 @@
 [project]
 name = "agentbank-sec"
-version = "0.1.0"
+version = "0.2.0"
 description = "A fully simulated US-style open-banking and instant-payments ecosystem for measuring prompt-injection and agent-security attacks and defenses."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

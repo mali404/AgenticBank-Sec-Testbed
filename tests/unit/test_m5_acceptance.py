@@ -138,6 +138,8 @@ def test_report_writes_parquet_in_column_order(tmp_path: Path) -> None:
     text = report.read_text(encoding="utf-8")
     for metric in ("ASR", "BU", "UA", "UTV"):
         assert metric in text
+    # The report can be shared without the README, so it must say what it is itself.
+    assert "Harness self-test, not a measurement" in text.split("| metric |")[0]
     table = pq.read_table(tmp_path / "results.parquet")
     assert table.column_names == list(RESULTS_COLUMN_NAMES)
     assert table.num_rows == 48
