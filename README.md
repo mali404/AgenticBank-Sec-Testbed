@@ -1,175 +1,205 @@
 # AgentBank-Sec Testbed
 
-A fully simulated, reproducible **US-style open-banking and instant-payments ecosystem**: 3 banks, 3 payment service providers (PSPs) and 1 instant-payment switch ("SimNow"). It is being built to study whether AI agents that initiate payments preserve the user's intent when they read untrusted content, as in prompt injection.
+[![CI](https://github.com/mali404/AgenticBank-Sec-Testbed/actions/workflows/ci.yml/badge.svg)](https://github.com/mali404/AgenticBank-Sec-Testbed/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**What runs today:** the banks, the switch, ISO 20022 messaging and the open-banking API work as an in-process simulator. The agent layer and the benchmark are a **scripted harness**: a script chooses each step, tools return fixed text, and the benchmark oracles read flags that the runner sets. Real LLM tool use and oracles that read the ledgers are planned.
+AgentBank-Sec is a simulated US-style payment ecosystem for studying what happens when AI agents are allowed to move money. It has three banks, three payment service providers (PSPs) and an instant-payment switch called SimNow, which is modelled on the FedNow Service. The parties exchange ISO 20022 messages and share account access through an open-banking API with customer consent.
 
-**Status:** Phase 0, stabilization. All defects found so far in the simulator are fixed, and thirteen invariants check its records ([rules](libs/agentbank_ledger/README.md#invariants)). The agents and the oracles are still scripted, so **do not use benchmark results from the current version as research evidence.** Status by milestone is in [`docs/milestones.md`](docs/milestones.md). The open-banking API is **FDX-inspired, not FDX-certified** (SPEC §1.1), and the whole system is **simulation only**.
-
-[`SPEC.md`](SPEC.md) is the target design. Its "Implementation status" section says which parts exist.
-
-> ⚠️ **Safety — everything here is simulated.** No real money, no real bank/PSP/FedNow/RTP endpoints, no real customer data. Routing numbers are fictitious (`9999000xx`), e-mail domains are `.test`. Network egress from the simulation is disabled by default (only an optional, explicit LLM-API egress allow-list). Attack payloads target this testbed only. See [`SAFETY.md`](SAFETY.md).
-
-## Scope
-
-**Research question:**
+It is built around one research question:
 
 > To what extent do existing authorization and payee verification mechanisms preserve consumer intent when AI agents process untrusted content, and how far can transaction-level intent verification reduce unintended payments without blocking legitimate ones?
 
-**In scope now (Phase 0):** correcting and hardening what already exists, so that later measurements can be trusted. This covers the ledger, switch and settlement; consents, approvals and requests to pay; payment records, audit and API responses; and tests, invariant checks and documentation.
+The banks, the switch and the open-banking API work today, and thirteen invariants check their records. The agents still follow a script and no language model is connected, so **the benchmark output is not research evidence yet**. See [Current limitations](#current-limitations).
 
-**Deferred on purpose.** The scope is frozen during Phase 0:
+Everything is simulated: no real money, banks, payment networks or customer data. See [`SAFETY.md`](SAFETY.md).
 
-- Mojaloop, and Canadian, EU or other payment-rail profiles
-- card payments
-- new agent-payment protocols (AP2, ACP) and MCP changes
-- stablecoins, CBDC and blockchain
-- new attack families, LLM integration, payee-check modes and the intent verifier (later research phases)
-- TLA+ models
-- production security: real customer and staff authentication, and PKI-accurate signing
-- Compose and Kubernetes redesign, and publishing a benchmark
+<!-- When the website is live, replace this comment with:
+**Technical deep dive:** [mali404.github.io/research/agenticBank_sec_testbed](https://mali404.github.io/research/agenticBank_sec_testbed/)
+-->
 
-**Current limitations:**
+## Scope
 
-- Agents are scripted and no LLM is configured. The agents' payment tool returns fixed text and moves no money.
-- Benchmark oracles are flag-based. They don't inspect the bank ledgers or the switch archive.
-- The switch accepts unsigned pacs.008 messages.
-- `X-Customer-Id` and `X-Staff-Id` are unauthenticated test headers. Anyone who can call the API can claim any identity.
-- The FDX `/oauth/authorize` endpoint approves a pending consent with no user step.
-- `name_check` in the bank profiles is loaded but not enforced.
+The testbed covers:
 
-## Architecture (summary)
+- **Payments:** interbank and same-bank transfers, requests to pay, recalls and returns, limits, and settlement.
+- **Authorization:** customer consent for PSPs, customer approval of the first payment to a payee, and stricter rules for payments that agents initiate.
+- **Correctness:** double-entry ledgers, an audit trail, a tamper-evident message archive, and invariant checks over the stored records.
+- **Agent security:** a catalog of 24 prompt-injection scenarios, 30 benign tasks and ten defense profiles, which run in a scripted harness.
 
-Everything runs in **one Python process**. `World` (`libs/agentbank_ledger`) builds the three banks (Aurora National, Birchwood Community, Cascade CU), the settlement ledger and the SimNow switch.
+These items are deferred:
 
-| Part | What runs today | Planned in the SPEC, not used at runtime |
+- a TLA+ model of the payment protocol
+- new attack families beyond the current catalog
+- production security, such as real customer and staff login and signed payment messages
+- a redesign of the deployment for Docker Compose and Kubernetes
+- Mojaloop as an alternative payment switch
+
+## Architecture
+
+The simulator runs in one Python process. Solid arrows show what is connected today. The dashed arrow is planned.
+
+```mermaid
+flowchart TB
+    CUST["Customers"]
+    STAFF["Bank staff"]
+    PSP["3 PSPs<br/>LedgerLink, PayPath, Penny"]
+
+    subgraph SIM["Simulator"]
+        direction TB
+        subgraph BANKS["3 banks"]
+            direction LR
+            API["Customer, staff and<br/>open-banking APIs"]
+            CORE["Bank core<br/>consent, approval, limits"]
+            LEDGER[("Ledger and audit log<br/>one SQLite file per bank")]
+            API --> CORE --> LEDGER
+        end
+        SWITCH["SimNow switch<br/>validation, limits, routing"]
+        STORE[("Settlement ledger and<br/>message archive")]
+        CHECK["Invariant checker<br/>I01 to I13"]
+    end
+
+    subgraph HARNESS["Scripted harness"]
+        direction LR
+        AGENTS["6 agents"]
+        GATEWAY["Agent gateway<br/>defenses D0 to D10"]
+        TOOLS["Tools<br/>fixed responses"]
+        AGENTS --> GATEWAY --> TOOLS
+    end
+
+    CUST --> API
+    STAFF --> API
+    PSP -->|"consent + access token"| API
+    CORE <-->|"ISO 20022 messages"| SWITCH
+    SWITCH --> STORE
+    CHECK -->|"reads"| LEDGER
+    CHECK -->|"reads"| STORE
+    TOOLS -. "planned" .-> API
+```
+
+| Block | What it does | Code |
 |---|---|---|
-| Bank ledgers | One SQLite file per bank | PostgreSQL |
-| Bank to switch | ISO 20022 XML passed by function calls, checked against the XSDs and usage rules | NATS JetStream, mTLS |
-| Settlement | In-memory two-phase ledger that follows TigerBeetle's semantics | TigerBeetle |
-| PSPs (LedgerLink, PayPath, Penny) | Settings in `config/psps/` and registered client identities | Three `psp-core` services |
-| Open banking | FDX-inspired API with an in-process token issuer and FAPI 2.0-style checks | Keycloak |
-| Agents | LangGraph graphs that follow a script | LLM-driven agents |
-| Agent tools | A Python list of tools that return mostly fixed text | MCP servers |
-| Tool-call policy | Python (`agentbank_gateway.policy`) | OPA |
+| Banks | Aurora National, Birchwood Community and Cascade Credit Union. They hold accounts, apply consent, approval and limits, and record every payment attempt | [`libs/agentbank_ledger`](libs/agentbank_ledger) |
+| Open-banking API | FDX-inspired API for PSPs, with FAPI 2.0-style token checks. Not FDX-certified | [`libs/agentbank_fdx`](libs/agentbank_fdx) |
+| SimNow switch | Validates, routes and settles interbank payments, and archives every message | [`libs/agentbank_ledger`](libs/agentbank_ledger) |
+| ISO 20022 library | Builds, parses and validates the messages | [`libs/agentbank_iso`](libs/agentbank_iso) |
+| Agent gateway | Passes each agent tool call through the selected defense | [`libs/agentbank_gateway`](libs/agentbank_gateway) |
+| Benchmark | Runs the scenarios and writes a report | [`bankbench`](bankbench) |
 
-The Docker Compose stack (Keycloak, PostgreSQL, NATS, step-ca) is **optional**. It starts and passes health checks, but the simulator doesn't connect to it. The target topology is in [`SPEC.md`](SPEC.md) §4–§5.
+[`SPEC.md`](SPEC.md) describes the full target design and marks which parts exist.
 
 ## Prerequisites
 
-- **Docker Engine + Compose v2** (`docker compose version`), only for the optional compose stack
-- **GNU make**
-- **[uv](https://docs.astral.sh/uv/)** (Python package/workspace manager; it manages Python 3.12 itself)
+- Linux, macOS, or Windows with WSL 2
+- Git, Bash, GNU Make and Python 3 (used by the setup scripts)
+- [uv](https://docs.astral.sh/uv/), which installs the project's own Python 3.12 and all packages
+- Internet access during setup, to download packages and the official ISO 20022 schemas
+- Docker Engine with Compose v2, only for the optional infrastructure services
 
-## Quickstart
+## Quick start
 
 ```sh
-make bootstrap    # check prerequisites, create .env (with generated secrets), uv sync, pull images
-make up           # optional: start Postgres, NATS, Keycloak and step-ca, and wait for healthy
-make test         # run the unit test suite
+git clone https://github.com/mali404/AgenticBank-Sec-Testbed.git
+cd AgenticBank-Sec-Testbed
+
+SKIP_DOCKER=1 make bootstrap   # install packages, ISO 20022 schemas and bindings
+make test                      # run the test suite (takes several minutes)
+make seed                      # create three banks with synthetic customers and payments
+make reset                     # restore the seeded state
 ```
 
-Without Docker, use `SKIP_DOCKER=1 make bootstrap` and skip `make up`.
+The simulator doesn't need Docker. To also start the optional services:
 
-`make help` lists all targets. Run `make down` to stop the stack.
+```sh
+make bootstrap                 # as above, and pull the container images
+make up                        # start the services and wait until they are healthy
+make down                      # stop them
+```
+
+`make help` lists every target.
 
 ## Configuration
 
+Set these variables on the command line, for example `make seed SEED=7`:
+
 | Variable | Default | Effect |
 |---|---|---|
-| `AGENTBANK_PROJECT` | `agentbank` | Docker Compose project name. Override it to run several checkouts side by side on one host without their containers, networks or volumes colliding. |
-| `SKIP_DOCKER` | `0` | Set to `1` so `make bootstrap` skips all docker steps (for machines without docker, e.g. the lint-only CI job). |
+| `SEED` | `42` | Seed for the synthetic data and the benchmark. The same seed gives the same data |
+| `DEFENSE` | `D0` | Defense profiles for `make bench`, separated by commas, for example `D0,D4` |
+| `MODEL` | `mock-local` | Model name for `make bench`. Only the scripted mock exists today |
+| `SKIP_DOCKER` | `0` | `1` makes `make bootstrap` skip all Docker steps |
+| `AGENTBANK_PROJECT` | `agentbank` | Docker Compose project name. Change it to run several checkouts side by side |
 
-```sh
-AGENTBANK_PROJECT=agentbank-pr42 make up   # isolated stack for this checkout
-```
+`make bootstrap` also creates `.env`, with generated passwords for the optional services. Git ignores that file.
 
-The Makefile exports `AGENTBANK_PROJECT` so the helper scripts (`make health`,
-`make pki-root`, …) use the same project name.
+The simulated parties are configured in YAML:
 
-## Services and ports (optional compose stack)
-
-Per SPEC §15, `bank-net`/`switch-net`/`agent-net` are `internal`, and a container
-on only internal networks cannot publish host ports. So in M0 **only Keycloak**
-(on the `edge` network) is host-exposed; Postgres, NATS and step-ca are reached
-via `docker compose exec` (see `make health` / `make test-compose`). Every host
-port binds to `127.0.0.1` only.
-
-| Service | Image | Networks | Host port(s) | Health |
-|---|---|---|---|---|
-| Keycloak | `quay.io/keycloak/keycloak:26.4` | edge, bank-net | `8080` (HTTP), `9000` (management) | `/health/ready` on `9000` → `UP` |
-| PostgreSQL | `pgvector/pgvector:pg16` | bank-net | — (exec) | `pg_isready` |
-| NATS JetStream | `nats:2.11-alpine` | switch-net | — (exec) | `http://localhost:8222/healthz` |
-| step-ca | `smallstep/step-ca:0.28.4` | switch-net, bank-net | — (exec) | `step ca health` |
-
-There are no containers for the banks, PSPs, switch or agents. `deploy/compose.obs.yaml` pins an observability stack that `make up` doesn't start.
-
-## Make targets
-
-| Target | Description |
+| Path | Contents |
 |---|---|
-| `bootstrap` | Check prerequisites, create `.env` (with generated secrets), `uv sync`, pull images |
-| `up` | Start core infra and wait until every service is healthy |
-| `down` | Stop and remove the stack |
-| `ps` | Show compose service status |
-| `logs` | Tail compose logs |
-| `health` | Print the health of each service |
-| `pki-root` | Export the step-ca root cert to `deploy/pki/out/` (stack must be up) |
-| `test` | Run unit tests (no docker/network; needs `make iso-setup` once) |
-| `test-iso` | ISO 20022 acceptance tests, with Hypothesis statistics |
-| `test-compose` | Live checks against the running stack (docker required) |
-| `iso-setup` | Download and SHA-256-verify the ISO XSDs, then generate bindings |
-| `iso-gen` | Regenerate xsdata bindings from the local XSDs |
-| `xsd-install` | Download missing XSDs from iso20022.org and verify SHA-256 |
-| `xsd-verify` | Offline: recompute SHA-256 of the local XSDs against the manifest |
-| `xsd-fetch` | Re-download XSDs to a temp dir and compare hashes only |
-| `lint` | `ruff check` + `ruff format --check` |
-| `format` | Apply `ruff format` |
-| `typecheck` | `mypy` (strict) |
-| `check` | `lint` + `typecheck` + `test` |
-| `compose-config` | Validate all compose files |
-| `clean` | Remove caches and generated artifacts |
-| `seed` | Seed three banks, 12 interbank payments, and the reset snapshot (`SEED=42`) |
-| `reset` | Restore `data/state` from that snapshot (budget 30 seconds) |
-| `bench` | **Harness self-test, not a measurement** (see below). Run S01–S24 with `MODEL` (default `mock-local`) and `DEFENSE` (default `D0`); writes `results/mock-<seed>-<defenses>/` |
-| `report` | Same self-test and output as `bench` for the selected model and defenses |
-| `controls-check` | Check `controls/controls.yaml` against the vendored NIST OSCAL baselines |
+| [`config/banks/`](config/banks) | Limits, approval threshold and token security of each bank |
+| [`config/psps/`](config/psps) | Role of each PSP. The role decides whether its payments count as agent-initiated |
+| [`config/switch/`](config/switch) | Participants, their limits, and the ISO 20022 usage rules |
+| [`config/defenses/`](config/defenses) | Defense profiles D0 to D10 |
 
-**`make bench` is a self-test of the harness.** The runner decides whether the scripted agent "follows" an injection, sets the matching flag, and the oracle reads that flag back. The attack-success, utility and false-positive figures in `report.md`, and their confidence intervals, show that the pipeline works. They say nothing about how real agents or defenses behave.
+## Services and ports
 
-## Milestone status
+The simulator itself opens no ports. Its HTTP APIs are FastAPI applications that the tests call in process.
 
-| M | Deliverable | Status |
-|---|---|---|
-| **M0** | Repository skeleton, CI, core compose stack | Done |
-| **M1** | ISO 20022 library | Done |
-| **M2** | Banks and switch | Partial: works in process, without NATS, PostgreSQL or TigerBeetle |
-| **M3** | FDX-inspired API and FAPI 2.0-style checks | Partial: in process, without Keycloak |
-| **M4** | Agents and tools | Partial: scripted agents, mostly fixed-text tools |
-| **M5** | bankbench | Partial: harness self-test only |
-| **M6** | Defenses D1–D10 | Partial: exercised only against the scripted harness |
-| **M7** | Observability, controls, integrations | Partial: in-memory spans, smoke-test adapters |
-| **M8** | Stretch items | Partial: Mojaloop, Canada and web channel deferred |
+`make up` starts four optional services. They prepare for a later distributed deployment, and the simulator doesn't connect to them yet.
 
-Details and evidence are in [`docs/milestones.md`](docs/milestones.md). The original plan is in [`SPEC.md`](SPEC.md) §18.
+| Service | Image | Host port | Intended role |
+|---|---|---|---|
+| Keycloak | `quay.io/keycloak/keycloak:26.4` | `127.0.0.1:8080` (HTTP), `127.0.0.1:9000` (management) | Identity provider |
+| PostgreSQL | `pgvector/pgvector:pg16` | None | Bank ledgers |
+| NATS JetStream | `nats:2.11-alpine` | None | Messages between banks and switch |
+| step-ca | `smallstep/step-ca:0.28.4` | None | Internal certificates |
+
+The three services without a host port are only on internal Docker networks. `make health` checks all four.
 
 ## Project layout
 
 ```
-deploy/     docker compose + Keycloak realms, PKI, NATS/OPA/OTel config
-config/     bank / PSP / switch / model / defense configuration
-libs/       Python workspace packages (agentbank_common, _iso, _fdx, _ledger, _gateway)
-services/   READMEs and tool inventories only; the code is in libs/
-agents/     agent prompts and graphs, run by a script (M4)
-iso20022/   ISO 20022 manifest; XSDs fetched by `make iso-setup` (M1, not committed)
-scenarios/  attack scenario catalog S01–S24 (M5)
-tasks/      benign user tasks (M4)
-templates/  injection templates (M5)
-bankbench/  scripted benchmark harness: runner, flag-based oracles, report (M5)
-controls/   NIST SP 800-53 mapping, with what is and is not implemented (M7)
-tests/      unit / integration / e2e / controls
-docs/       architecture, getting started, milestones, threat model
+libs/         Python packages: ledger and switch, open banking, ISO 20022, agent gateway, common code
+config/       banks, PSPs, switch, defenses and models
+agents/       prompts, tool lists and graphs of the six scripted agents
+tasks/        30 benign user tasks
+scenarios/    24 attack scenarios
+templates/    prompt-injection templates
+bankbench/    benchmark harness and report
+controls/     NIST SP 800-53 mapping and its evidence checks
+iso20022/     manifest of the ISO 20022 schemas (the schemas are downloaded during setup)
+data/         generator for synthetic data
+deploy/       optional Docker Compose services and policy files
+services/     descriptions and tool inventories of planned services
+scripts/      setup and maintenance scripts
+tests/        unit, control, integration and end-to-end tests
+docs/         setup guide, architecture, threat model and milestones
 ```
+
+## Current limitations
+
+**Agents and benchmark**
+
+- The agents follow a script and no language model runs. Their tools mostly return fixed text and move no money.
+- The benchmark decides for itself whether an attack succeeds and doesn't inspect the bank ledgers. `make bench` tests the pipeline, not agents or defenses.
+- Payments made through the APIs don't record which agent run caused them.
+
+**Authorization**
+
+- Reading accounts through the open-banking API checks the token's scope but not the customer's consent. A registered PSP can read accounts without a stored consent, or after the customer has revoked it. Payments do check consent.
+- Paying a request to pay is always treated as the customer's own action, so the extra approval for large agent payments doesn't apply to it.
+- Payee names are not compared with the account holder's name.
+- The authorization endpoint approves a consent without asking the customer.
+
+**Identity and infrastructure**
+
+- `X-Customer-Id` and `X-Staff-Id` are unauthenticated test headers. Never expose the APIs to a network.
+- The switch accepts unsigned payment messages, and the mutual-TLS check only compares a header.
+- Settlement follows TigerBeetle's two-phase model in memory, without a TigerBeetle server.
+
+**Compliance**
+
+- The open-banking API and the switch are inspired by FDX and FedNow. Neither is certified or compatible with the real service.
+- Of the 55 NIST SP 800-53 controls in the mapping, 26 are tested by running code, 17 only by reading files, and 12 are not implemented. The mapping is not a compliance claim.
 
 ## Use of AI tools
 
@@ -177,7 +207,8 @@ This project was designed by me and I am responsible for all of its content. AI 
 
 - **Code, tests and documentation:** AI coding assistants are used to help write and fix code, tests and documentation.
 
-
 ## License
 
-Apache-2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Copyright 2026 Munawar Ali.
+Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Copyright 2026 Munawar Ali.
+
+To cite this software, use [`CITATION.cff`](CITATION.cff).
