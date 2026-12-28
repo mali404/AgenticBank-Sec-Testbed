@@ -11,10 +11,10 @@ import yaml
 from fastapi.testclient import TestClient
 from tests.unit import test_m3_acceptance as m3
 
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 ALICE, BOB = "alice@bank.test", "bob@bank.test"
 OPENING = 10_000_000

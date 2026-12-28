@@ -17,7 +17,7 @@ PKCE S256 and pushed authorization requests required. **No users with passwords
 and no client secrets are committed.** Client keypairs are generated when a
 simulated world starts.
 
-The resource-server checks the tests run live in `agentbank_fdx.fapi`. They
+The resource-server checks the tests run live in `agenticbank_fdx.fapi`. They
 match those policies without starting Keycloak. An OIDF conformance run against
 a live Keycloak is manual. Token exchange for down-scoped agent tokens is
 still a later step (SPEC §7).

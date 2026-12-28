@@ -23,12 +23,12 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from tests.conftest import MEMORY_DIR
 
-from agentbank_ledger.bank import Bank, Ids
-from agentbank_ledger.errors import LedgerError
-from agentbank_ledger.invariants import Response, check_all
-from agentbank_ledger.schema import parked_recalls
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_ledger.bank import Bank, Ids
+from agenticbank_ledger.errors import LedgerError
+from agenticbank_ledger.invariants import Response, check_all
+from agenticbank_ledger.schema import parked_recalls
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 RUNS = 100  # of each test; the Phase 0 readiness checklist asks for this many
 JOIN_TIMEOUT_S = 60.0

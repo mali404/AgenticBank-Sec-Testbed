@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from agentbank_common.money import format_minor, parse_minor
+from agenticbank_common.money import format_minor, parse_minor
 
 
 @pytest.mark.parametrize(

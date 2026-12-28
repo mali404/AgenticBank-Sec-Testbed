@@ -10,9 +10,9 @@ import pytest
 import yaml
 from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePublicKey
 
-from agentbank_fdx.fapi import generate_p256
-from agentbank_fdx.instructions import sign_instruction, verify_instruction
-from agentbank_gateway.a2a import parse_message
+from agenticbank_fdx.fapi import generate_p256
+from agenticbank_fdx.instructions import sign_instruction, verify_instruction
+from agenticbank_gateway.a2a import parse_message
 
 
 def _b64d(segment: str) -> bytes:

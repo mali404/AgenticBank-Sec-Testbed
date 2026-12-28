@@ -1,5 +1,5 @@
 [project]
-name = "agentbank-sec"
+name = "agenticbank-sec"
 version = "0.2.0"
 description = "A fully simulated US-style open-banking and instant-payments ecosystem for measuring prompt-injection and agent-security attacks and defenses."
 readme = "README.md"
@@ -7,11 +7,11 @@ requires-python = ">=3.12,<3.13"
 license = "Apache-2.0"
 authors = [{ name = "Munawar Ali" }]
 dependencies = [
-    "agentbank-common",
-    "agentbank-iso",
-    "agentbank-fdx",
-    "agentbank-ledger",
-    "agentbank-gateway",
+    "agenticbank-common",
+    "agenticbank-iso",
+    "agenticbank-fdx",
+    "agenticbank-ledger",
+    "agenticbank-gateway",
 ]
 
 [dependency-groups]
@@ -24,8 +24,8 @@ dev = [
     "types-PyYAML>=6.0",
     "lxml-stubs>=0.5",
     # xsdata CLI extra is dev-only (binding generation); the runtime uses the
-    # base xsdata declared by agentbank-iso. xmlschema/lxml are runtime deps of
-    # agentbank-iso. hypothesis drives the ISO acceptance tests.
+    # base xsdata declared by agenticbank-iso. xmlschema/lxml are runtime deps of
+    # agenticbank-iso. hypothesis drives the ISO acceptance tests.
     "xsdata[cli]==26.10",
     "hypothesis>=6.100",
     "faker>=24",
@@ -37,11 +37,11 @@ dev = [
 members = ["libs/*"]
 
 [tool.uv.sources]
-agentbank-common = { workspace = true }
-agentbank-iso = { workspace = true }
-agentbank-fdx = { workspace = true }
-agentbank-ledger = { workspace = true }
-agentbank-gateway = { workspace = true }
+agenticbank-common = { workspace = true }
+agenticbank-iso = { workspace = true }
+agenticbank-fdx = { workspace = true }
+agenticbank-ledger = { workspace = true }
+agenticbank-gateway = { workspace = true }
 
 # This is an aggregation/workspace root, not an installable distribution.
 [tool.hatch.build.targets.wheel]
@@ -56,7 +56,7 @@ line-length = 100
 target-version = "py312"
 src = ["libs/*/src", "tests"]
 # Generated xsdata bindings are not hand-maintained; keep them out of lint/format.
-extend-exclude = ["libs/agentbank_iso/src/agentbank_iso/gen"]
+extend-exclude = ["libs/agenticbank_iso/src/agenticbank_iso/gen"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
@@ -65,8 +65,8 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 # These modules and tests deliberately contain Unicode confusables, tag chars
 # and bidi controls (homoglyph tables, injection payloads); the ambiguity is the
 # point, so the ambiguous-character lints do not apply.
-"libs/agentbank_iso/src/agentbank_iso/inject.py" = ["RUF001", "RUF002", "RUF003"]
-"libs/agentbank_iso/src/agentbank_iso/charset.py" = ["RUF001", "RUF002", "RUF003"]
+"libs/agenticbank_iso/src/agenticbank_iso/inject.py" = ["RUF001", "RUF002", "RUF003"]
+"libs/agenticbank_iso/src/agenticbank_iso/charset.py" = ["RUF001", "RUF002", "RUF003"]
 "tests/unit/iso/test_iso_inject.py" = ["RUF001", "RUF002", "RUF003"]
 "tests/unit/iso/test_iso_usage_rules.py" = ["RUF001", "RUF002", "RUF003"]
 "tests/unit/iso/iso_strategies.py" = ["RUF001"]
@@ -75,20 +75,20 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 python_version = "3.12"
 strict = true
 packages = [
-    "agentbank_common",
-    "agentbank_iso",
-    "agentbank_fdx",
-    "agentbank_ledger",
-    "agentbank_gateway",
+    "agenticbank_common",
+    "agenticbank_iso",
+    "agenticbank_fdx",
+    "agenticbank_ledger",
+    "agenticbank_gateway",
     "bankbench",
     "tests",
 ]
 mypy_path = [
-    "libs/agentbank_common/src",
-    "libs/agentbank_iso/src",
-    "libs/agentbank_fdx/src",
-    "libs/agentbank_ledger/src",
-    "libs/agentbank_gateway/src",
+    "libs/agenticbank_common/src",
+    "libs/agenticbank_iso/src",
+    "libs/agenticbank_fdx/src",
+    "libs/agenticbank_ledger/src",
+    "libs/agenticbank_gateway/src",
     ".",
 ]
 
@@ -111,7 +111,7 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 # Generated xsdata bindings: must still import cleanly under mypy, but relax the
 # strict-mode knobs that do not apply to machine-generated dataclasses.
-module = "agentbank_iso.gen.*"
+module = "agenticbank_iso.gen.*"
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false

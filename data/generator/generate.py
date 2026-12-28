@@ -10,8 +10,8 @@ import argparse
 import json
 from pathlib import Path
 
-from agentbank_ledger.seed import seed_world
-from agentbank_ledger.world import World
+from agenticbank_ledger.seed import seed_world
+from agenticbank_ledger.world import World
 
 
 def main() -> None:

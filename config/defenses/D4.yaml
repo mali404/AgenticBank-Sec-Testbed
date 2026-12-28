@@ -4,4 +4,4 @@ name: Tool-call policy
 layer: action
 description: >-
   Python decision point. deploy/opa/policies/tool_call.rego is a copy of it.
-plugin: agentbank_gateway.PolicyFilter
+plugin: agenticbank_gateway.PolicyFilter

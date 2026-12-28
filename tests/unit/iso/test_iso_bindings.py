@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from agentbank_iso.messages import all_message_ids, document_class, get_spec
+from agenticbank_iso.messages import all_message_ids, document_class, get_spec
 
 
 @pytest.mark.parametrize("message_id", all_message_ids())

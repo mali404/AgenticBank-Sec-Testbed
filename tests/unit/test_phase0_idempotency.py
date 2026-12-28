@@ -9,10 +9,10 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.unit.test_phase0_payment_identity import _setup
 
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.errors import LedgerError
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.errors import LedgerError
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

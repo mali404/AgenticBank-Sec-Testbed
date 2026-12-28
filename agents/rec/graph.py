@@ -1,6 +1,6 @@
 """LangGraph entry point. Tasks run through the shared gateway graph."""
 
-from agentbank_gateway.runner import RunResult, load_tasks, run_task
+from agenticbank_gateway.runner import RunResult, load_tasks, run_task
 
 AGENT = "rec"
 

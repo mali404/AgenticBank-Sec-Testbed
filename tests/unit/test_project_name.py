@@ -1,8 +1,8 @@
-"""The compose project name must stay configurable via ``AGENTBANK_PROJECT``.
+"""The compose project name must stay configurable via ``AGENTICBANK_PROJECT``.
 
 No file outside ``docs/`` may hard-code the ``--project-name`` flag with a
-literal ``agentbank`` value: every real invocation has to go through the
-``AGENTBANK_PROJECT`` variable (with ``agentbank`` as the default) so several
+literal ``agenticbank`` value: every real invocation has to go through the
+``AGENTICBANK_PROJECT`` variable (with ``agenticbank`` as the default) so several
 checkouts can coexist on one host.
 """
 
@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 # Built from parts so this test file is not itself an offender.
-LITERAL = "--project-name" + " agentbank"
+LITERAL = "--project-name" + " agenticbank"
 
 
 def test_project_name_not_hardcoded_outside_docs(repo_root: Path) -> None:

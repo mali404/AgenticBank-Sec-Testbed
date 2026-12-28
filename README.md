@@ -1,9 +1,9 @@
-# AgentBank-Sec Testbed
+# AgenticBank-Sec Testbed
 
 [![CI](https://github.com/mali404/AgenticBank-Sec-Testbed/actions/workflows/ci.yml/badge.svg)](https://github.com/mali404/AgenticBank-Sec-Testbed/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-AgentBank-Sec is a simulated US-style payment ecosystem for studying what happens when AI agents are allowed to move money. It has three banks, three payment service providers (PSPs) and an instant-payment switch called SimNow, which is modelled on the FedNow Service. The parties exchange ISO 20022 messages and share account access through an open-banking API with customer consent.
+AgenticBank-Sec is a simulated US-style payment ecosystem for studying what happens when AI agents are allowed to move money. It has three banks, three payment service providers (PSPs) and an instant-payment switch called SimNow, which is modelled on the FedNow Service. The parties exchange ISO 20022 messages and share account access through an open-banking API with customer consent.
 
 It is built around one research question:
 
@@ -78,11 +78,11 @@ flowchart TB
 
 | Block | What it does | Code |
 |---|---|---|
-| Banks | Aurora National, Birchwood Community and Cascade Credit Union. They hold accounts, apply consent, approval and limits, and record every payment attempt | [`libs/agentbank_ledger`](libs/agentbank_ledger) |
-| Open-banking API | FDX-inspired API for PSPs, with FAPI 2.0-style token checks. Not FDX-certified | [`libs/agentbank_fdx`](libs/agentbank_fdx) |
-| SimNow switch | Validates, routes and settles interbank payments, and archives every message | [`libs/agentbank_ledger`](libs/agentbank_ledger) |
-| ISO 20022 library | Builds, parses and validates the messages | [`libs/agentbank_iso`](libs/agentbank_iso) |
-| Agent gateway | Passes each agent tool call through the selected defense | [`libs/agentbank_gateway`](libs/agentbank_gateway) |
+| Banks | Aurora National, Birchwood Community and Cascade Credit Union. They hold accounts, apply consent, approval and limits, and record every payment attempt | [`libs/agenticbank_ledger`](libs/agenticbank_ledger) |
+| Open-banking API | FDX-inspired API for PSPs, with FAPI 2.0-style token checks. Not FDX-certified | [`libs/agenticbank_fdx`](libs/agenticbank_fdx) |
+| SimNow switch | Validates, routes and settles interbank payments, and archives every message | [`libs/agenticbank_ledger`](libs/agenticbank_ledger) |
+| ISO 20022 library | Builds, parses and validates the messages | [`libs/agenticbank_iso`](libs/agenticbank_iso) |
+| Agent gateway | Passes each agent tool call through the selected defense | [`libs/agenticbank_gateway`](libs/agenticbank_gateway) |
 | Benchmark | Runs the scenarios and writes a report | [`bankbench`](bankbench) |
 
 [`SPEC.md`](SPEC.md) describes the full target design and marks which parts exist.
@@ -127,7 +127,7 @@ Set these variables on the command line, for example `make seed SEED=7`:
 | `DEFENSE` | `D0` | Defense profiles for `make bench`, separated by commas, for example `D0,D4` |
 | `MODEL` | `mock-local` | Model name for `make bench`. Only the scripted mock exists today |
 | `SKIP_DOCKER` | `0` | `1` makes `make bootstrap` skip all Docker steps |
-| `AGENTBANK_PROJECT` | `agentbank` | Docker Compose project name. Change it to run several checkouts side by side |
+| `AGENTICBANK_PROJECT` | `agenticbank` | Docker Compose project name. Change it to run several checkouts side by side |
 
 `make bootstrap` also creates `.env`, with generated passwords for the optional services. Git ignores that file.
 

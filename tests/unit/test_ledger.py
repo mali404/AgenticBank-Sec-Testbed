@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from agentbank_ledger import Posting, is_balanced, net_by_account
+from agenticbank_ledger import Posting, is_balanced, net_by_account
 
 
 def test_balanced_transaction() -> None:

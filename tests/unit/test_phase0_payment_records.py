@@ -12,10 +12,10 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.schema import audit_outbox
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.schema import audit_outbox
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

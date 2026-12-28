@@ -8,7 +8,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from agentbank_common.results_schema import RESULTS_COLUMN_NAMES
+from agenticbank_common.results_schema import RESULTS_COLUMN_NAMES
 
 from .runner import RunRow
 

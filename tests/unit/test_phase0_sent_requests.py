@@ -22,10 +22,10 @@ from tests.unit.test_phase0_rfp import (
     _world,
 )
 
-from agentbank_iso import builders, models, parsers
-from agentbank_iso.validate import validate_xsd
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.world import World
+from agenticbank_iso import builders, models, parsers
+from agenticbank_iso.validate import validate_xsd
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.world import World
 
 known_payees = pytest.mark.usefixtures("known_payees")
 

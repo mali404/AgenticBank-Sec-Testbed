@@ -22,6 +22,6 @@ def test_notice_names_copyright_holder(repo_root: Path) -> None:
 def test_citation_metadata(repo_root: Path) -> None:
     text = (repo_root / "CITATION.cff").read_text(encoding="utf-8")
     assert "cff-version: 1.2.0" in text
-    assert "AgentBank-Sec Testbed" in text
+    assert "AgenticBank-Sec Testbed" in text
     assert "Apache-2.0" in text
     assert "Ali" in text

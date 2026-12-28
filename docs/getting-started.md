@@ -34,12 +34,12 @@ and the open-banking API run in the Python process and don't connect to it.
 
 ## Configuration
 
-Set `AGENTBANK_PROJECT` (default `agentbank`) to change the Docker Compose
+Set `AGENTICBANK_PROJECT` (default `agenticbank`) to change the Docker Compose
 project name, so several checkouts can run side by side on one host without
 colliding containers, networks or volumes:
 
 ```sh
-AGENTBANK_PROJECT=agentbank-pr42 make up
+AGENTICBANK_PROJECT=agenticbank-pr42 make up
 ```
 
 The Makefile exports it, so the helper scripts invoked by `make health`,

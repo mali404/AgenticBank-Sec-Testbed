@@ -11,7 +11,7 @@ import pytest
 from httpx import Response
 from tests.unit import test_m3_acceptance as m3
 
-from agentbank_ledger.world import World
+from agenticbank_ledger.world import World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

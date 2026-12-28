@@ -11,13 +11,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
-from agentbank_iso import builders, models
-from agentbank_iso.usage_rules import UsageRuleValidator
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.errors import LedgerError
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_iso import builders, models
+from agenticbank_iso.usage_rules import UsageRuleValidator
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.errors import LedgerError
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 ALICE, BOB, LANDLORD = "alice@bank-b.test", "bob@bank-b.test", "landlord@bank-a.test"
 OPENING, AMOUNT = 1_000_000, 5_000

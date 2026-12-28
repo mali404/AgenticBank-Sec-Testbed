@@ -38,11 +38,11 @@ TOP_LEVEL_DIRS = [
 ]
 
 LIBS = [
-    "agentbank_common",
-    "agentbank_iso",
-    "agentbank_fdx",
-    "agentbank_ledger",
-    "agentbank_gateway",
+    "agenticbank_common",
+    "agenticbank_iso",
+    "agenticbank_fdx",
+    "agenticbank_ledger",
+    "agenticbank_gateway",
 ]
 
 # Second-level directories from SPEC §14, each with a README.md.

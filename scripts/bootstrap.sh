@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bootstrap the AgentBank-Sec testbed on a clean machine (SPEC §15, §18 M0).
+# Bootstrap the AgenticBank-Sec testbed on a clean machine (SPEC §15, §18 M0).
 #
 # Idempotent. Steps:
 #   1. check prerequisites (docker, docker compose v2, uv)
@@ -93,7 +93,7 @@ bash scripts/gen_iso_bindings.sh
 # --- 4. pull images --------------------------------------------------------
 if [[ "${SKIP_DOCKER}" != "1" ]]; then
   log "Pulling compose images"
-  docker compose --project-name "${AGENTBANK_PROJECT:-agentbank}" --env-file .env -f deploy/compose.yaml pull
+  docker compose --project-name "${AGENTICBANK_PROJECT:-agenticbank}" --env-file .env -f deploy/compose.yaml pull
 else
   log "SKIP_DOCKER=1 — skipping image pull"
 fi

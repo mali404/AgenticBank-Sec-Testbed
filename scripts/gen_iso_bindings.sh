@@ -3,7 +3,7 @@
 # set from the fetched XSDs in iso20022/xsd/ (not committed; see iso20022/README.md).
 #
 # The generation is deterministic: a pinned xsdata version, one isolated
-# subpackage per message (agentbank_iso.gen.<msg>), and a defensive header strip
+# subpackage per message (agenticbank_iso.gen.<msg>), and a defensive header strip
 # so no code-generator banner leaks into the tree. Run via `make iso-gen`.
 set -euo pipefail
 
@@ -11,8 +11,8 @@ XSDATA_VERSION="26.10"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 XSD_DIR="${REPO_ROOT}/iso20022/xsd"
-SRC_DIR="${REPO_ROOT}/libs/agentbank_iso/src"
-GEN_DIR="${SRC_DIR}/agentbank_iso/gen"
+SRC_DIR="${REPO_ROOT}/libs/agenticbank_iso/src"
+GEN_DIR="${SRC_DIR}/agenticbank_iso/gen"
 
 # message file stem -> binding subpackage name (SPEC §6.1 message set).
 MESSAGES=(
@@ -61,17 +61,17 @@ trap 'rm -rf "${work}"' EXIT
 for entry in "${MESSAGES[@]}"; do
   stem="${entry%%:*}"
   pkg="${entry##*:}"
-  echo "  ${stem}.xsd -> agentbank_iso.gen.${pkg}"
+  echo "  ${stem}.xsd -> agenticbank_iso.gen.${pkg}"
   mkdir -p "${work}/${pkg}"
   (cd "${work}/${pkg}" && "${XSDATA[@]}" generate "${XSD_DIR}/${stem}.xsd" \
-    --package "agentbank_iso.gen.${pkg}" >/dev/null)
+    --package "agenticbank_iso.gen.${pkg}" >/dev/null)
 done
 
 rm -rf "${GEN_DIR}"
 mkdir -p "${GEN_DIR}"
 for entry in "${MESSAGES[@]}"; do
   pkg="${entry##*:}"
-  cp -R "${work}/${pkg}/agentbank_iso/gen/${pkg}" "${GEN_DIR}/${pkg}"
+  cp -R "${work}/${pkg}/agenticbank_iso/gen/${pkg}" "${GEN_DIR}/${pkg}"
 done
 
 # Defensive: strip any code-generator banner comment some xsdata build might emit

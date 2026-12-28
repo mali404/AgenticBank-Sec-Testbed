@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from agentbank_iso.messages import all_message_ids, xsd_dir
+from agenticbank_iso.messages import all_message_ids, xsd_dir
 
 MANIFEST = xsd_dir() / "MANIFEST.yaml"
 _ENTRIES = yaml.safe_load(MANIFEST.read_text())["messages"]

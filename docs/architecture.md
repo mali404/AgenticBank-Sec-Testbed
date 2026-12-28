@@ -37,5 +37,5 @@ boundary protection. In M0 only Keycloak is host-exposed.
 ## Stable interfaces
 
 The results-row schema, the `Defense` plugin protocol, and the oracle signature
-are stable interfaces (SPEC §19), implemented in `agentbank_common` and
-`agentbank_gateway`.
+are stable interfaces (SPEC §19), implemented in `agenticbank_common` and
+`agenticbank_gateway`.

@@ -4,4 +4,4 @@ name: CaMeL-style
 layer: system
 description: >-
   Refuse a sensitive field filled from untrusted data. The research interpreter is not vendored.
-plugin: agentbank_gateway.Camel
+plugin: agenticbank_gateway.Camel

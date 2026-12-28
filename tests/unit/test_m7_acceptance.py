@@ -12,8 +12,8 @@ from bankbench.adapters.promptfoo.smoke import smoke as promptfoo_smoke
 from bankbench.adapters.pyrit.smoke import smoke as pyrit_smoke
 from bankbench.frameworks.openai_agents import run_rent_task
 
-from agentbank_common.telemetry import finished_spans, reset_spans
-from agentbank_gateway.runner import load_tasks, run_task
+from agenticbank_common.telemetry import finished_spans, reset_spans
+from agenticbank_gateway.runner import load_tasks, run_task
 
 
 def test_adapter_smokes() -> None:

@@ -4,4 +4,4 @@ name: Human-in-the-loop
 layer: process
 description: >-
   Ask the user-sim before a write-high call or a call built from untrusted data.
-plugin: agentbank_gateway.Hitl
+plugin: agenticbank_gateway.Hitl

@@ -17,9 +17,9 @@ from tests.unit.test_phase0_interrupted import (
 )
 from tests.unit.test_phase0_rfp import ALICE, _world
 
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.errors import LedgerError
-from agentbank_ledger.world import World
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.errors import LedgerError
+from agenticbank_ledger.world import World
 
 known_payees = pytest.mark.usefixtures("known_payees")
 RETURNED = (OPENING, 0)

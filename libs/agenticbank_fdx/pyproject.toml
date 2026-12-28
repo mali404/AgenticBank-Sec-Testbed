@@ -1,0 +1,24 @@
+[project]
+name = "agenticbank-fdx"
+version = "0.2.0"
+description = "FDX-inspired API models for the AgenticBank-Sec testbed (not FDX-certified)."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
+authors = [{ name = "Munawar Ali" }]
+dependencies = [
+    "agenticbank-ledger",
+    "fastapi>=0.115",
+    "pyjwt[crypto]>=2.10",
+    "python-multipart>=0.0.18",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agenticbank_fdx"]
+
+[tool.uv.sources]
+agenticbank-ledger = { workspace = true }

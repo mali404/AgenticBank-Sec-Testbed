@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from agentbank_common.settings import Settings, get_settings
+from agenticbank_common.settings import Settings, get_settings
 
 
 def test_egress_is_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:

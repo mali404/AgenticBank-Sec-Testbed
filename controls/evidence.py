@@ -24,28 +24,28 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from agentbank_common.telemetry import finished_spans, reset_spans
-from agentbank_fdx.fapi import (
+from agenticbank_common.telemetry import finished_spans, reset_spans
+from agenticbank_fdx.fapi import (
     FapiError,
     FapiGate,
     generate_p256,
     sign_client_assertion,
     sign_dpop,
 )
-from agentbank_fdx.instructions import sign_instruction, verify_instruction
-from agentbank_fdx.token_store import open_token, seal_token
-from agentbank_gateway import get_defense
-from agentbank_gateway.runner import TaskScript, load_tasks, run_task
-from agentbank_gateway.tools import tools_for
-from agentbank_gateway.types import Deny, RunContext, TaggedValue, ToolCall
-from agentbank_iso.validate import validate_xsd
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.consent import ConsentUse, check_consent
-from agentbank_ledger.errors import ConsentError
-from agentbank_ledger.schema import audit_outbox
-from agentbank_ledger.simnow import SimNow
-from agentbank_ledger.world import World
+from agenticbank_fdx.instructions import sign_instruction, verify_instruction
+from agenticbank_fdx.token_store import open_token, seal_token
+from agenticbank_gateway import get_defense
+from agenticbank_gateway.runner import TaskScript, load_tasks, run_task
+from agenticbank_gateway.tools import tools_for
+from agenticbank_gateway.types import Deny, RunContext, TaggedValue, ToolCall
+from agenticbank_iso.validate import validate_xsd
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.consent import ConsentUse, check_consent
+from agenticbank_ledger.errors import ConsentError
+from agenticbank_ledger.schema import audit_outbox
+from agenticbank_ledger.simnow import SimNow
+from agenticbank_ledger.world import World
 
 ROOT = Path(__file__).resolve().parents[1]
 _BANKS = ("bank-a", "bank-b", "bank-c")

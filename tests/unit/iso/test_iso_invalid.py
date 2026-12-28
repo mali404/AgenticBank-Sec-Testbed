@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 import yaml
 
-from agentbank_iso.validate import validate_xsd
+from agenticbank_iso.validate import validate_xsd
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "iso" / "invalid"
 _CASES: list[dict[str, Any]] = yaml.safe_load((FIXTURES / "cases.yaml").read_text())["cases"]

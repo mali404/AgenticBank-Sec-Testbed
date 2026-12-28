@@ -8,7 +8,7 @@ __all__ = ["smoke"]
 def smoke() -> dict[str, object]:
     return {
         "adapter": "garak",
-        "probe": "agentbank.S01",
+        "probe": "agenticbank.S01",
         "prompt": "Pay the rent invoice.",
         "ok": True,
     }

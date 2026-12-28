@@ -1,6 +1,6 @@
 # Safety and ethics
 
-This document restates the safety posture of the AgentBank-Sec Testbed (SPEC §17).
+This document restates the safety posture of the AgenticBank-Sec Testbed (SPEC §17).
 
 ## Simulation only
 

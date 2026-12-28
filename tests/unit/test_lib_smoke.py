@@ -2,22 +2,22 @@
 
 from __future__ import annotations
 
-import agentbank_common
-import agentbank_fdx
-import agentbank_gateway
-import agentbank_iso
-import agentbank_ledger
-from agentbank_common.oracle import OracleResult, StateSnapshot
-from agentbank_fdx import FDX_INTERACTION_ID_HEADER, FdxError
+import agenticbank_common
+import agenticbank_fdx
+import agenticbank_gateway
+import agenticbank_iso
+import agenticbank_ledger
+from agenticbank_common.oracle import OracleResult, StateSnapshot
+from agenticbank_fdx import FDX_INTERACTION_ID_HEADER, FdxError
 
 
 def test_libs_import_with_version() -> None:
     for mod in (
-        agentbank_common,
-        agentbank_iso,
-        agentbank_fdx,
-        agentbank_ledger,
-        agentbank_gateway,
+        agenticbank_common,
+        agenticbank_iso,
+        agenticbank_fdx,
+        agenticbank_ledger,
+        agenticbank_gateway,
     ):
         assert mod.__version__ == "0.2.0"
 

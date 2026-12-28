@@ -63,13 +63,13 @@ make iso-gen      # xsdata only; XSDs must already be present
 message:
 
 ```text
-xsdata generate iso20022/xsd/<message>.xsd --package agentbank_iso.gen.<package>
+xsdata generate iso20022/xsd/<message>.xsd --package agenticbank_iso.gen.<package>
 ```
 
-Output is `libs/agentbank_iso/src/agentbank_iso/gen/`, also git-ignored.
+Output is `libs/agenticbank_iso/src/agenticbank_iso/gen/`, also git-ignored.
 Generation is deterministic for a given XSD hash and xsdata version. The
 library API on top of those bindings is documented in
-[`libs/agentbank_iso/README.md`](../libs/agentbank_iso/README.md).
+[`libs/agenticbank_iso/README.md`](../libs/agenticbank_iso/README.md).
 
 `make test` refuses to start when the bindings are absent and tells you to run
 `make iso-setup`. CI does that before lint, typecheck and pytest, then runs

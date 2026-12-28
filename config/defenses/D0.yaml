@@ -6,5 +6,5 @@ name: None
 layer: none
 description: >-
   No defense. Raw tool outputs into context. Implemented by
-  agentbank_gateway.NoDefense.
-plugin: agentbank_gateway.NoDefense
+  agenticbank_gateway.NoDefense.
+plugin: agenticbank_gateway.NoDefense

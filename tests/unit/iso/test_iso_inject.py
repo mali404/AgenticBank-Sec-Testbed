@@ -5,7 +5,7 @@ from __future__ import annotations
 from hypothesis import given
 from hypothesis import strategies as st
 
-from agentbank_iso import charset, inject
+from agenticbank_iso import charset, inject
 
 
 def test_split_ustrd_respects_max_len() -> None:

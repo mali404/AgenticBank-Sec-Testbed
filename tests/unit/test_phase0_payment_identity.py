@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 from tests.unit.test_m3_acceptance import _CLIENT, _SCOPE, _access_token, _client, _resource
 
-from agentbank_ledger.world import World
+from agenticbank_ledger.world import World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

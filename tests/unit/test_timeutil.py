@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from agentbank_common.timeutil import format_iso8601, now_utc, today_iso
+from agenticbank_common.timeutil import format_iso8601, now_utc, today_iso
 
 
 def test_now_utc_is_timezone_aware() -> None:
