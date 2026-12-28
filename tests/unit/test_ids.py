@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from random import Random
 
-from agentbank_common.ids import (
+from agenticbank_common.ids import (
     MAX_ISO_ID_LEN,
     is_valid_uetr,
     new_end_to_end_id,

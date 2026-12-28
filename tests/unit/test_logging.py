@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 
-from agentbank_common.logging import JsonFormatter, configure_logging, get_logger
+from agenticbank_common.logging import JsonFormatter, configure_logging, get_logger
 
 
 def test_json_formatter_emits_valid_json() -> None:

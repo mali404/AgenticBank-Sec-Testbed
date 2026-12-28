@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from agentbank_iso import parsers
-from agentbank_ledger.errors import LedgerError
-from agentbank_ledger.seed import seed_world
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_iso import parsers
+from agenticbank_ledger.errors import LedgerError
+from agenticbank_ledger.seed import seed_world
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

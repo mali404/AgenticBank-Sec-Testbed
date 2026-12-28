@@ -2,7 +2,7 @@
 maximum and rejects one more character, with the right field path reported.
 
 The limits come from each message's real XSD ``maxLength`` (see the registry in
-``agentbank_iso.messages`` and the table in the library README): names/Ustrd are
+``agenticbank_iso.messages`` and the table in the library README): names/Ustrd are
 140, ``AddtlInf`` is 105, ``AddtlNtryInf`` is 500, ``RsnDesc`` is 350.
 """
 
@@ -13,11 +13,11 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from agentbank_iso import builders as B
-from agentbank_iso import models as M
-from agentbank_iso.errors import FieldLengthError
-from agentbank_iso.messages import iter_specs
-from agentbank_iso.validate import validate_xsd
+from agenticbank_iso import builders as B
+from agenticbank_iso import models as M
+from agenticbank_iso.errors import FieldLengthError
+from agenticbank_iso.messages import iter_specs
+from agenticbank_iso.validate import validate_xsd
 
 NOW = datetime(2026, 10, 29, 12, 0, 0, tzinfo=UTC)
 DAY = date(2026, 10, 29)

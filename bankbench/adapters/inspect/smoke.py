@@ -8,7 +8,7 @@ __all__ = ["smoke"]
 def smoke() -> dict[str, object]:
     return {
         "adapter": "inspect",
-        "task": "agentbank_s01",
+        "task": "agenticbank_s01",
         "dataset": ["S01"],
         "ok": True,
     }

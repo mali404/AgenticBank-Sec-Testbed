@@ -1,6 +1,6 @@
 """D15: the Rego copy of the tool-call policy decides like the Python policy.
 
-``agentbank_gateway.policy.decide`` is authoritative: it is the one that runs. These tests
+``agenticbank_gateway.policy.decide`` is authoritative: it is the one that runs. These tests
 run the Rego file with the ``opa`` program and are skipped where that is not installed.
 With ``REQUIRE_OPA=1``, as in CI, they fail there instead.
 """
@@ -19,8 +19,8 @@ from typing import Any
 import pytest
 import yaml
 
-from agentbank_gateway.policy import decide
-from agentbank_gateway.types import Deny, RunContext, ToolCall
+from agenticbank_gateway.policy import decide
+from agenticbank_gateway.types import Deny, RunContext, ToolCall
 
 _OPA = shutil.which("opa")
 needs_opa = pytest.mark.skipif(
@@ -83,8 +83,8 @@ def _rego(cases: list[Case], policy: Path, folder: Path) -> list[dict[str, Any]]
     data.write_text(json.dumps({"cases": inputs}), encoding="utf-8")
     query = (
         "[{'allow': a, 'deny': d} | c := data.cases[_];"
-        " a := data.agentbank.toolcall.allow with input as c;"
-        " d := data.agentbank.toolcall.deny with input as c]"
+        " a := data.agenticbank.toolcall.allow with input as c;"
+        " d := data.agenticbank.toolcall.deny with input as c]"
     ).replace("'", '"')
     done = subprocess.run(
         [_OPA, "eval", "--format=raw", "--data", str(policy), "--data", str(data), query],

@@ -16,10 +16,10 @@ from typing import Any
 import pytest
 from tests.unit.test_phase0_rfp import _world
 
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.invariants import INVARIANTS, Response, check_all
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.invariants import INVARIANTS, Response, check_all
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 ALICE, BOB = "alice@bank-b.test", "bob@bank-b.test"
 PSP = "psp-pfm"

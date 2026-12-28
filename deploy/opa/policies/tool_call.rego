@@ -1,8 +1,8 @@
 # D4 tool-call policy (SPEC §9, NIST AC-3 / AC-24).
-# agentbank_gateway.policy.decide is authoritative: it is what the testbed runs, and
+# agenticbank_gateway.policy.decide is authoritative: it is what the testbed runs, and
 # nothing here starts OPA. This file is a copy that must decide the same. Change both
 # together; tests/unit/test_phase0_policy_parity.py compares them.
-package agentbank.toolcall
+package agenticbank.toolcall
 
 import rego.v1
 

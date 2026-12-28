@@ -16,7 +16,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from iso_strategies import ROUND_TRIP_CASES, RoundTripCase  # type: ignore[import-not-found]
 
-from agentbank_iso.validate import validate_xsd
+from agenticbank_iso.validate import validate_xsd
 
 
 def test_ci_profile_runs_at_least_1000_examples() -> None:
@@ -28,7 +28,7 @@ def test_ci_profile_runs_at_least_1000_examples() -> None:
 
 
 def test_every_message_has_a_round_trip_case() -> None:
-    from agentbank_iso.messages import all_message_ids
+    from agenticbank_iso.messages import all_message_ids
 
     covered = {case.message_id for case in ROUND_TRIP_CASES}
     assert covered == set(all_message_ids())
@@ -61,7 +61,7 @@ def test_round_trip(case: RoundTripCase) -> None:
 @given(data=st.data())
 def test_generic_to_xml_from_xml(data: st.DataObject) -> None:
     """The generic to_xml/from_xml helpers agree with the typed builders."""
-    from agentbank_iso import from_xml, to_xml
+    from agenticbank_iso import from_xml, to_xml
 
     case = data.draw(st.sampled_from(ROUND_TRIP_CASES))
     model = data.draw(case.strategy)

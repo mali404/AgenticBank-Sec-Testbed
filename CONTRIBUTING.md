@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest in the AgentBank-Sec Testbed. This is simulated
+Thanks for your interest in the AgenticBank-Sec Testbed. This is simulated
 research software (see [`SAFETY.md`](SAFETY.md)).
 
 ## Development setup

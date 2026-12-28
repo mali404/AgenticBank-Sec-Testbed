@@ -4,9 +4,9 @@
 # plus the documented usage rules below. FedNow's own usage guidelines are
 # login-gated and are NOT redistributed here (SPEC §1.2, §17); these rules are
 # authored from public descriptions. M1 ships the validator
-# (agentbank_iso.usage_rules); M2 wires it into the switch inbound pipeline.
+# (agenticbank_iso.usage_rules); M2 wires it into the switch inbound pipeline.
 #
-# Charset profiles (see agentbank_iso.charset for the exact definitions):
+# Charset profiles (see agenticbank_iso.charset for the exact definitions):
 #   latin    — strict SWIFT/ISO restricted Latin "x" set; rejects all non-ASCII,
 #              control, homoglyph, Unicode tag and bidi characters.
 #   extended — weak knob: allows arbitrary Unicode (incl. tag chars and bidi

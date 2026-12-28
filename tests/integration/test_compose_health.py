@@ -18,7 +18,7 @@ import pytest
 pytestmark = pytest.mark.compose
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PROJECT = os.environ.get("AGENTBANK_PROJECT", "agentbank")
+PROJECT = os.environ.get("AGENTICBANK_PROJECT", "agenticbank")
 COMPOSE = [
     "docker",
     "compose",
@@ -77,9 +77,9 @@ def test_postgres_schemas_exist() -> None:
             "postgres",
             "psql",
             "-U",
-            "agentbank",
+            "agenticbank",
             "-d",
-            "agentbank",
+            "agenticbank",
             "-tAc",
             query,
         ]

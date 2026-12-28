@@ -1,4 +1,4 @@
-# AgentBank-Sec Testbed — core infrastructure (milestone M0).
+# AgenticBank-Sec Testbed — core infrastructure (milestone M0).
 #
 # M0 ships ONLY the core infra: postgres, nats, keycloak, step-ca. The
 # application services (bank-core, psp-core, switch, agents, MCP servers, …)
@@ -17,7 +17,7 @@
 # *digests* is a CM-2 reproducibility task scheduled for a later milestone.
 # Every published host port binds to 127.0.0.1 only.
 
-name: agentbank
+name: agenticbank
 
 services:
   postgres:

@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
-title: "AgentBank-Sec Testbed"
+title: "AgenticBank-Sec Testbed"
 abstract: >-
   A fully simulated, reproducible US-style open-banking and instant-payments
   ecosystem, built to study prompt-injection and agent-security attacks and

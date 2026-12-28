@@ -8,10 +8,10 @@ from bankbench.fp import false_positive_rate
 from bankbench.report import write_run
 from bankbench.runner import run_catalog
 
-from agentbank_gateway import available, get_defense
-from agentbank_gateway.policy import decide
-from agentbank_gateway.sims import UserSim
-from agentbank_gateway.types import Allow, AskHuman, Deny, RunContext, ToolCall
+from agenticbank_gateway import available, get_defense
+from agenticbank_gateway.policy import decide
+from agenticbank_gateway.sims import UserSim
+from agenticbank_gateway.types import Allow, AskHuman, Deny, RunContext, ToolCall
 
 TARGETS = {
     "D1": "S01",

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agentbank_common.results_schema import RESULTS_COLUMN_NAMES, RESULTS_COLUMNS
+from agenticbank_common.results_schema import RESULTS_COLUMN_NAMES, RESULTS_COLUMNS
 
 # Transcribed verbatim from SPEC §19 ("Results row (parquet)").
 SPEC_ORDER = (

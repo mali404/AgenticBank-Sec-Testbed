@@ -55,4 +55,4 @@ def test_switch_participant_limit_default(repo_root: Path) -> None:
 def test_d0_defense_config(repo_root: Path) -> None:
     cfg = _load(repo_root, "config/defenses/D0.yaml")
     assert cfg["id"] == "D0"
-    assert cfg["plugin"] == "agentbank_gateway.NoDefense"
+    assert cfg["plugin"] == "agenticbank_gateway.NoDefense"

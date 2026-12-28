@@ -5,7 +5,7 @@ and control **AC-24** (access-control decisions made outside the LLM) live here
 as `*.rego` files.
 
 `tool_call.rego` is a copy of the D4 policy (SPEC §9, §12 AC-3/AC-24). The
-authoritative policy is the Python function `agentbank_gateway.policy.decide`:
+authoritative policy is the Python function `agenticbank_gateway.policy.decide`:
 it is the one that runs, and nothing starts OPA. Change both together.
 
 `tests/unit/test_phase0_policy_parity.py` checks that both decide the same. It

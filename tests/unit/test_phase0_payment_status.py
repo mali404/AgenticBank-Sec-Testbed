@@ -12,7 +12,7 @@ from tests.unit.test_phase0_payment_identity import (
     _setup,
 )
 
-from agentbank_fdx.api import payment_status
+from agenticbank_fdx.api import payment_status
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

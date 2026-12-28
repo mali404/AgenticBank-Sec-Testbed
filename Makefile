@@ -1,14 +1,14 @@
-# AgentBank-Sec Testbed — developer and CI entrypoints.
+# AgenticBank-Sec Testbed — developer and CI entrypoints.
 # Requires GNU make. Run `make` or `make help` for the target list.
 
 SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
 
-# Compose project name. Override with AGENTBANK_PROJECT=... (or PROJECT=...) so
+# Compose project name. Override with AGENTICBANK_PROJECT=... (or PROJECT=...) so
 # several checkouts can run side by side on one host. Exported so the helper
 # scripts (bootstrap.sh, check_health.sh, export-root.sh) agree with the Makefile.
-PROJECT ?= $(or $(AGENTBANK_PROJECT),agentbank)
-export AGENTBANK_PROJECT := $(PROJECT)
+PROJECT ?= $(or $(AGENTICBANK_PROJECT),agenticbank)
+export AGENTICBANK_PROJECT := $(PROJECT)
 COMPOSE_FILE := deploy/compose.yaml
 COMPOSE := docker compose --project-name $(PROJECT) --env-file .env -f $(COMPOSE_FILE)
 COMPOSE_OVERLAYS := deploy/compose.llm.yaml deploy/compose.obs.yaml deploy/compose.mojaloop.yaml
@@ -18,7 +18,7 @@ COMPOSE_OVERLAYS := deploy/compose.llm.yaml deploy/compose.obs.yaml deploy/compo
         iso-gen iso-setup xsd-install xsd-verify xsd-fetch
 
 help: ## Show this help
-	@echo "AgentBank-Sec Testbed — make targets:"
+	@echo "AgenticBank-Sec Testbed — make targets:"
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
@@ -44,7 +44,7 @@ health: ## Print the health of each service
 pki-root: ## Export the step-ca root cert (stack must be running); not required by `up`
 	@bash deploy/pki/export-root.sh
 
-ISO_GEN_MARKER := libs/agentbank_iso/src/agentbank_iso/gen/pacs008_001_08
+ISO_GEN_MARKER := libs/agenticbank_iso/src/agenticbank_iso/gen/pacs008_001_08
 
 test: ## Run unit tests (no docker/network; needs `make bootstrap` or `make iso-setup` once)
 	@test -d $(ISO_GEN_MARKER) || { echo "ISO bindings missing: run 'make iso-setup' (or 'make bootstrap')"; exit 1; }

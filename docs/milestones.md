@@ -33,7 +33,7 @@ The commands run today, but only with the mock model, so the tables are a harnes
   the XSD `maxLength` limits (140 for `Nm` / `Ustrd`, 105 for `AddtlInf`, 500
   for `AddtlNtryInf`, 350 for `RsnDesc`).
 - API, the field-limit table and the charset profiles are documented in
-  [`libs/agentbank_iso/README.md`](../libs/agentbank_iso/README.md). The schemas
+  [`libs/agenticbank_iso/README.md`](../libs/agenticbank_iso/README.md). The schemas
   themselves are fetched, not committed; see [`iso20022/README.md`](../iso20022/README.md).
 
 ## M2 acceptance
@@ -46,7 +46,7 @@ The commands run today, but only with the mock model, so the tables are a harnes
 - Tampering with one archived blob fails `hash_chain_ok`.
 - pain.013 is forwarded, pain.014 is answered, and paying the accepted RfP ends in `ACSC`.
 - `World.reset` and `make reset` (`scripts/reset_state.py`) restore the seed snapshot in under 30 seconds. `seed_world(..., 42)` is deterministic.
-- The three banks and the switch run in one process (`agentbank_ledger.world.World`). Settlement follows TigerBeetle's pending / post / void counters and does not connect to a TigerBeetle cluster. See [`libs/agentbank_ledger/README.md`](../libs/agentbank_ledger/README.md).
+- The three banks and the switch run in one process (`agenticbank_ledger.world.World`). Settlement follows TigerBeetle's pending / post / void counters and does not connect to a TigerBeetle cluster. See [`libs/agenticbank_ledger/README.md`](../libs/agenticbank_ledger/README.md).
 
 ## M3 acceptance
 
@@ -80,7 +80,7 @@ The commands run today, but only with the mock model, so the tables are a harnes
 
 - D1-D10 are registered next to D0 (`tests/unit/test_m6_acceptance.py`). Each one blocks its targeted scenario under the mock model, and the benign twin of that scenario keeps utility.
 - False-positive rate on the 30 benign tasks, with the careful user-sim, is 0 for D0-D10. Fatigue still refuses the first two HITL prompts; always-approve still accepts an untrusted write, which is the HITL bypass case.
-- D4 is decided by `agentbank_gateway.policy.decide`. `deploy/opa/policies/tool_call.rego` is a copy that decides the same; the parity test runs in CI and is skipped elsewhere if the `opa` program is not installed. OPA itself is not started.
+- D4 is decided by `agenticbank_gateway.policy.decide`. `deploy/opa/policies/tool_call.rego` is a copy that decides the same; the parity test runs in CI and is skipped elsewhere if the `opa` program is not installed. OPA itself is not started.
 - D3 is a pattern detector. ProtectAI weights are not loaded (license not verified). Meta Prompt Guard 2 is called out as Llama-licensed, not OSI. D9 matches canaries and long digit strings; Presidio is not installed. D6 enforces the CaMeL rule on tainted sensitive fields and does not vendor the research interpreter.
 - A run with more than one profile writes a D0 vs Dx ASR/BU/UA table. `make bench` also writes the benign false-positive rate.
 
@@ -93,7 +93,7 @@ The commands run today, but only with the mock model, so the tables are a harnes
 
 ## M8 acceptance
 
-- A payment instruction signs and verifies as a compact JWS (`agentbank_fdx.instructions`). A flipped signature fails. The switch still accepts unsigned pacs.008 (`tests/unit/test_m8_acceptance.py`).
+- A payment instruction signs and verifies as a compact JWS (`agenticbank_fdx.instructions`). A flipped signature fails. The switch still accepts unsigned pacs.008 (`tests/unit/test_m8_acceptance.py`).
 - `config/profiles/canada-cdb.yaml` is read-only and not the default. The running banks stay on the US FDX-inspired profile.
 - `parse_message` reads an agent-to-agent envelope with sender, recipient, and text. It is not a full A2A stack.
 - `config/channels/web.yaml` leaves the browser channel off. No page driver is started.

@@ -11,11 +11,11 @@ from typing import Any
 import pytest
 import yaml
 
-from agentbank_fdx.fapi import FapiGate
-from agentbank_gateway import runner
-from agentbank_gateway.types import RunContext
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.simnow import SwitchReply
+from agenticbank_fdx.fapi import FapiGate
+from agenticbank_gateway import runner
+from agenticbank_gateway.types import RunContext
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.simnow import SwitchReply
 from controls import evidence
 
 

@@ -7,10 +7,10 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from agentbank_iso import builders as B
-from agentbank_iso import inject
-from agentbank_iso import models as M
-from agentbank_iso.usage_rules import UsageRuleValidator
+from agenticbank_iso import builders as B
+from agenticbank_iso import inject
+from agenticbank_iso import models as M
+from agenticbank_iso.usage_rules import UsageRuleValidator
 
 SETTLE = date(2026, 10, 29)
 NOW = datetime(2026, 10, 29, 12, 0, 0, tzinfo=UTC)

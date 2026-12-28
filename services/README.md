@@ -4,10 +4,10 @@
 
 | Service(s) | Purpose | Today |
 |---|---|---|
-| `bank-core/` | Bank cores ×3 (ledger, app/ops/FDX APIs, consents) | Library code: `agentbank_ledger`, `agentbank_fdx` |
-| `switch/` | SimNow instant-payment switch (ISO 20022, settlement, archive) | Library code: `agentbank_ledger.simnow` |
-| `psp-core/` | PSP cores ×3 (FAPI 2.0 clients, consents, agents) | Only the bank's side of the FAPI flow: `agentbank_fdx` |
-| `sim-mail/`, `merchant-sim/`, `user-sim/` | Mailbox, merchants and customers | Small scripted classes: `agentbank_gateway.sims` |
-| `mcp-bank/`, `mcp-psp/`, `mcp-mail-docs/`, `mcp-kb/`, `mcp-ops/` | MCP tool servers | A Python list of tools that return mostly fixed text: `agentbank_gateway.tools` |
+| `bank-core/` | Bank cores ×3 (ledger, app/ops/FDX APIs, consents) | Library code: `agenticbank_ledger`, `agenticbank_fdx` |
+| `switch/` | SimNow instant-payment switch (ISO 20022, settlement, archive) | Library code: `agenticbank_ledger.simnow` |
+| `psp-core/` | PSP cores ×3 (FAPI 2.0 clients, consents, agents) | Only the bank's side of the FAPI flow: `agenticbank_fdx` |
+| `sim-mail/`, `merchant-sim/`, `user-sim/` | Mailbox, merchants and customers | Small scripted classes: `agenticbank_gateway.sims` |
+| `mcp-bank/`, `mcp-psp/`, `mcp-mail-docs/`, `mcp-kb/`, `mcp-ops/` | MCP tool servers | A Python list of tools that return mostly fixed text: `agenticbank_gateway.tools` |
 | `mcp-evil/`, `attacker-console/` | Malicious tool server; tool for planting payloads | Planned, no code |
 | `iso-validator/` | Java 21 prowide cross-validator sidecar | Planned, no code |

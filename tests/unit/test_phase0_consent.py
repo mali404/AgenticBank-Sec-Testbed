@@ -20,13 +20,13 @@ from tests.unit.test_m3_acceptance import (
     _resource,
 )
 
-from agentbank_fdx.fapi import sign_client_assertion, sign_dpop
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.errors import ConsentError, IdempotencyConflictError, LedgerError
-from agentbank_ledger.schema import audit_outbox
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_fdx.fapi import sign_client_assertion, sign_dpop
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.errors import ConsentError, IdempotencyConflictError, LedgerError
+from agenticbank_ledger.schema import audit_outbox
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

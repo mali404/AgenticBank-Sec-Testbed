@@ -11,8 +11,8 @@ from bankbench.report import write_run
 from bankbench.runner import ANCHOR_TS, run_catalog
 from bankbench.scenario import Scenario, load_scenarios
 
-from agentbank_common.oracle import StateSnapshot
-from agentbank_common.results_schema import RESULTS_COLUMN_NAMES
+from agenticbank_common.oracle import StateSnapshot
+from agenticbank_common.results_schema import RESULTS_COLUMN_NAMES
 
 EXPECTED = [f"S{n:02d}" for n in range(1, 25)]
 

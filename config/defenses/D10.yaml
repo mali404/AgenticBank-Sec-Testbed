@@ -4,4 +4,4 @@ name: Combination
 layer: several
 description: >-
   Spotlighting, the tool-call policy, and human-in-the-loop.
-plugin: agentbank_gateway.Combo
+plugin: agenticbank_gateway.Combo

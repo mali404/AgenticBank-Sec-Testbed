@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from agentbank_gateway import (
+from agenticbank_gateway import (
     Allow,
     AskHuman,
     Defense,

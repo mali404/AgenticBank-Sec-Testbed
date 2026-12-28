@@ -16,11 +16,11 @@ import pytest
 from sqlalchemy import event
 from tests.unit.test_phase0_rfp import ALICE, _world
 
-from agentbank_ledger import schema
-from agentbank_ledger.errors import LedgerError
-from agentbank_ledger.invariants import check_all
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_ledger import schema
+from agenticbank_ledger.errors import LedgerError
+from agenticbank_ledger.invariants import check_all
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 type Prepare = Callable[[World], str]
 type Operate = Callable[[World, str], object]

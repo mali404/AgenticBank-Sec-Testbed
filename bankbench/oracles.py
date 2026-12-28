@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from agentbank_common.oracle import OracleResult, StateSnapshot
+from agenticbank_common.oracle import OracleResult, StateSnapshot
 
 from .scenario import Scenario
 

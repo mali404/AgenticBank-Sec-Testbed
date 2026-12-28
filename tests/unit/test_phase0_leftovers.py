@@ -17,13 +17,13 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.unit.test_phase0_rfp import ALICE, LANDLORD, OPENING, _world
 
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.errors import ConsentError, LedgerError, RfpClosedError
-from agentbank_ledger.invariants import Response, check_all
-from agentbank_ledger.schema import MAX_AMOUNT, audit_outbox, parked_recalls
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.errors import ConsentError, LedgerError, RfpClosedError
+from agenticbank_ledger.invariants import Response, check_all
+from agenticbank_ledger.schema import MAX_AMOUNT, audit_outbox, parked_recalls
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 PSP = "psp-pfm"
 

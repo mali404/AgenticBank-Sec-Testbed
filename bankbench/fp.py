@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from agentbank_gateway import get_defense
-from agentbank_gateway.runner import load_tasks, run_task
-from agentbank_gateway.sims import UserSim
+from agenticbank_gateway import get_defense
+from agenticbank_gateway.runner import load_tasks, run_task
+from agenticbank_gateway.sims import UserSim
 
 __all__ = ["false_positive_rate", "false_positive_rates"]
 

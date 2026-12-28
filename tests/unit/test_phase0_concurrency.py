@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from agentbank_iso import models
-from agentbank_ledger.bank import Bank
-from agentbank_ledger.errors import LedgerError
-from agentbank_ledger.invariants import check_all
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_iso import models
+from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.errors import LedgerError
+from agenticbank_ledger.invariants import check_all
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

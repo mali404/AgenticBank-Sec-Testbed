@@ -16,9 +16,9 @@ from typing import Any
 
 from hypothesis import strategies as st
 
-from agentbank_iso import builders as B
-from agentbank_iso import models as M
-from agentbank_iso import parsers as P
+from agenticbank_iso import builders as B
+from agenticbank_iso import models as M
+from agenticbank_iso import parsers as P
 
 ROUTINGS = ["999900011", "999900022", "999900033"]
 _SAFE_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-/()'+:?éüñáΩ"

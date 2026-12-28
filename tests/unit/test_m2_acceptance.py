@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.seed import seed_world
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World, restore_tree
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.seed import seed_world
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World, restore_tree
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

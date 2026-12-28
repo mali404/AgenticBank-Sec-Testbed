@@ -3,7 +3,7 @@
 #   docker compose -f deploy/compose.yaml -f deploy/compose.obs.yaml up
 # Image tags are pinned. Host ports bind to 127.0.0.1. This overlay is not
 # started by `make up`. Unit tests use the in-memory exporter instead.
-name: agentbank
+name: agenticbank
 
 services:
   otel-collector:

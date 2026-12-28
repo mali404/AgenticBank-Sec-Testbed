@@ -9,10 +9,10 @@ from tests.unit.test_phase0_interrupted import PAID, _money, _pay
 from tests.unit.test_phase0_interrupted_returns import _assert_returned
 from tests.unit.test_phase0_rfp import _world
 
-from agentbank_iso import builders, models
-from agentbank_ledger.errors import LedgerError
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import World
+from agenticbank_iso import builders, models
+from agenticbank_ledger.errors import LedgerError
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

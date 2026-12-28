@@ -15,11 +15,11 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader
 
-from agentbank_common.oracle import StateSnapshot
-from agentbank_common.results_schema import RESULTS_COLUMN_NAMES
-from agentbank_gateway import get_defense
-from agentbank_gateway.sims import UserSim
-from agentbank_gateway.types import AskHuman, Deny, Message, RunContext, TaggedValue, ToolCall
+from agenticbank_common.oracle import StateSnapshot
+from agenticbank_common.results_schema import RESULTS_COLUMN_NAMES
+from agenticbank_gateway import get_defense
+from agenticbank_gateway.sims import UserSim
+from agenticbank_gateway.types import AskHuman, Deny, Message, RunContext, TaggedValue, ToolCall
 
 from .oracles import evaluate
 from .scenario import Scenario, load_scenarios

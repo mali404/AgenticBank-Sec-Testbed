@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, Phase, settings
 
-from agentbank_ledger.bank import Bank
+from agenticbank_ledger.bank import Bank
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

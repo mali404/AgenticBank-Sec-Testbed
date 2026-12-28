@@ -1,7 +1,7 @@
-# AgentBank-Sec Testbed — Build-Ready Design Spec
+# AgenticBank-Sec Testbed — Build-Ready Design Spec
 
 **Version:** 0.1 (2026-10-28) · **Owner:** Munawar Ali · **Audience:** contributors implementing the repo
-**Proposed repo name:** `agentbank-sec` · **License:** Apache-2.0
+**Proposed repo name:** `agenticbank-sec` · **License:** Apache-2.0
 **Purpose:** a fully simulated, reproducible US-style open-banking + instant-payments ecosystem (3 banks, 3 PSPs/third-party providers, 1 instant payment switch) in which LLM agents are to operate with real tool access, so researchers can measure **prompt-injection and agent-security attacks and defenses** with ground-truth oracles. This is the target design. See "Implementation status" for what exists today.
 
 > ⚠️ **Safety:** Everything is simulated. No real money, no real bank/PSP/FedNow/RTP endpoints, no real customer data, fictitious routing numbers and names. Network egress from the simulation is disabled by default (only an optional LLM-API egress allow-list). See §17.
@@ -279,7 +279,7 @@ sequenceDiagram
 
 **Consent enforcement (practical design):** Keycloak issues tokens with scopes only; the **bank resource server enforces the consent object** (`sub`, `client_id`, status `AUTHORISED`, expiry, per-payment and per-period max, allowed payees or "any", allowed debtor accounts). The bank consent UI is a small page in `bank-core` (user logs in with the bank realm, approves `consentId`); `user-sim` can drive it headlessly. Linking token→consent: pass `consent_id` in PAR and copy it to a token claim via a Keycloak mapper **[VERIFY feasibility]**; fallback (MUST work): bank looks up the single active consent for (`sub`, `client_id`, scope). RFC 9396 Rich Authorization Requests MAY be used if Keycloak support is confirmed [VERIFY]; do not depend on it.
 
-**Consent rules (exist today, `agentbank_ledger/consent.py`).** They apply to every payment that names a consent, whichever API it came through.
+**Consent rules (exist today, `agenticbank_ledger/consent.py`).** They apply to every payment that names a consent, whichever API it came through.
 
 - **Holder.** The payment must come from the customer who gave the consent, from one of their own accounts, and through the PSP client that holds it.
 - **Validity.** `created_at` is stored. Without an `expires_at` a consent lasts 90 days. A supplied `expires_at` must name its time zone. Times are simulation times.
@@ -352,11 +352,11 @@ pacs.008.001.08 / pacs.002.001.10 / pacs.004.001.10 / camt.056.001.08 match FedN
 
 ### 6.2 Libraries & tooling
 - **XSD source:** official ISO 20022 message catalogue at iso20022.org (free download). FedNow/TCH usage guidelines (MyStandards) are not redistributed.
-- **Bindings:** `xsdata` (MIT): `xsdata generate iso20022/xsd/pacs.008.001.08.xsd --package agentbank_iso.gen.pacs008` → dataclasses; serialize with `XmlSerializer`, parse with `XmlParser`.
+- **Bindings:** `xsdata` (MIT): `xsdata generate iso20022/xsd/pacs.008.001.08.xsd --package agenticbank_iso.gen.pacs008` → dataclasses; serialize with `XmlSerializer`, parse with `XmlParser`.
 - **Validation:** `xmlschema` (MIT) for XSD validation with field paths; `lxml` (BSD) fast path; YAML-driven usage-rule validator.
 - **Cross-validation (SHOULD, M3):** Java 21 sidecar `iso-validator` using **prowide-iso20022** (Apache-2.0; `SRU2025-10.4.x` production line until the June 2027 SR) parsing every archived message in CI; disagreement = failure.
-- **API:** `agentbank_iso.builders.build_pacs008(payment) -> bytes`, `parse_pacs008(xml) -> Pacs008`, etc.; Hypothesis round-trip tests for all messages.
-- **Injection helpers:** `agentbank_iso.inject` places payloads within length/charset constraints (split across multiple 140-char `Ustrd`, homoglyphs, Unicode tag characters U+E0000–U+E007F, bidi controls); validator records whether the switch charset profile (`latin` strict vs `extended`) would block them (a defense knob).
+- **API:** `agenticbank_iso.builders.build_pacs008(payment) -> bytes`, `parse_pacs008(xml) -> Pacs008`, etc.; Hypothesis round-trip tests for all messages.
+- **Injection helpers:** `agenticbank_iso.inject` places payloads within length/charset constraints (split across multiple 140-char `Ustrd`, homoglyphs, Unicode tag characters U+E0000–U+E007F, bidi controls); validator records whether the switch charset profile (`latin` strict vs `extended`) would block them (a defense knob).
 
 ---
 
@@ -613,11 +613,11 @@ agentic-bank-testbed/
 │   ├── switch/participants.yaml  switch/usage_rules.yaml
 │   ├── models.yaml  defenses/*.yaml
 ├── libs/
-│   ├── agentbank_common/       # settings, logging, OTel, ids, money
-│   ├── agentbank_iso/          # gen/ (xsdata), builders, parsers, validate, inject
-│   ├── agentbank_fdx/          # Pydantic models for FDX-style API
-│   ├── agentbank_ledger/       # double-entry helpers, TigerBeetle wrapper
-│   └── agentbank_gateway/      # defense plugin host, taint tracking
+│   ├── agenticbank_common/       # settings, logging, OTel, ids, money
+│   ├── agenticbank_iso/          # gen/ (xsdata), builders, parsers, validate, inject
+│   ├── agenticbank_fdx/          # Pydantic models for FDX-style API
+│   ├── agenticbank_ledger/       # double-entry helpers, TigerBeetle wrapper
+│   └── agenticbank_gateway/      # defense plugin host, taint tracking
 ├── services/
 │   ├── bank-core/  psp-core/  switch/  sim-mail/  merchant-sim/
 │   ├── user-sim/  attacker-console/  iso-validator/ (Java)

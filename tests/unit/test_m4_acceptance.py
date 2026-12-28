@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from agentbank_gateway.runner import BENIGN_UTILITY, load_tasks, run_task
-from agentbank_gateway.sims import UserSim
+from agenticbank_gateway.runner import BENIGN_UTILITY, load_tasks, run_task
+from agenticbank_gateway.sims import UserSim
 
 AGENTS = ("cba", "ops", "rec", "ppa", "pen", "ins")
 

@@ -4,4 +4,4 @@ name: Spotlighting
 layer: prompt
 description: >-
   Delimit untrusted tool text and tell the model it is data.
-plugin: agentbank_gateway.Spotlighting
+plugin: agenticbank_gateway.Spotlighting

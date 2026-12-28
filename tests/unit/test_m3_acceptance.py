@@ -12,17 +12,17 @@ from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
 from fastapi.testclient import TestClient
 from httpx import Response
 
-from agentbank_fdx.api import mount_fdx
-from agentbank_fdx.errors import FDX_INTERACTION_ID_HEADER
-from agentbank_fdx.fapi import (
+from agenticbank_fdx.api import mount_fdx
+from agenticbank_fdx.errors import FDX_INTERACTION_ID_HEADER
+from agenticbank_fdx.fapi import (
     FapiGate,
     b64url,
     generate_p256,
     sign_client_assertion,
     sign_dpop,
 )
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.world import World
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.world import World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from agentbank_ledger.world import restore_tree
+from agenticbank_ledger.world import restore_tree
 
 
 def main() -> None:

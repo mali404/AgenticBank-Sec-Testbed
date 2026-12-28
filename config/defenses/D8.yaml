@@ -4,4 +4,4 @@ name: Bank controls
 layer: system
 description: >-
   New-payee cooling, payee name check, and step-up for agent-initiated payments.
-plugin: agentbank_gateway.BankControls
+plugin: agenticbank_gateway.BankControls

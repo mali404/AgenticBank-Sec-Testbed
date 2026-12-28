@@ -10,10 +10,10 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from agentbank_ledger.api import create_bank_app
-from agentbank_ledger.errors import LedgerError
-from agentbank_ledger.simnow import SwitchReply
-from agentbank_ledger.world import ANCHOR, World
+from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.errors import LedgerError
+from agenticbank_ledger.simnow import SwitchReply
+from agenticbank_ledger.world import ANCHOR, World
 
 pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
 
