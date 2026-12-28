@@ -135,7 +135,8 @@ The simulated parties are configured in YAML:
 
 | Path | Contents |
 |---|---|
-| [`config/banks/`](config/banks) | Limits, approval threshold and token security of each bank |
+| [`config/banks/`](config/banks) | Limits, approval threshold, controls and token security of each bank |
+| [`config/baselines/`](config/baselines) | Baselines B0 to B3 for experiments: which of the banks' controls are on. B0 and B3 work today |
 | [`config/psps/`](config/psps) | Role of each PSP. The role decides whether its payments count as agent-initiated |
 | [`config/switch/`](config/switch) | Participants, their limits, and the ISO 20022 usage rules |
 | [`config/defenses/`](config/defenses) | Defense profiles D0 to D10 |
@@ -159,7 +160,7 @@ The three services without a host port are only on internal Docker networks. `ma
 
 ```
 libs/         Python packages: ledger and switch, open banking, ISO 20022, agent gateway, common code
-config/       banks, PSPs, switch, defenses and models
+config/       banks, baselines, PSPs, switch, defenses and models
 agents/       prompts, tool lists and graphs of the six scripted agents
 tasks/        30 benign user tasks
 scenarios/    24 attack scenarios

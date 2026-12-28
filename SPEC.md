@@ -16,7 +16,7 @@ This document is a **design**, not a description of the current code. Anything i
 
 | Sections | Exists today | Planned or deferred |
 |---|---|---|
-| §3.1, §5.1 Banks | Three banks in one Python process on SQLite, with app, ops and FDX-inspired APIs | Separate services, PostgreSQL, Alembic, a consent UI, payee-name checks, velocity rules |
+| §3.1, §5.1 Banks | Three banks in one Python process on SQLite, with app, ops and FDX-inspired APIs. Baselines switch the approval rules on or off | Separate services, PostgreSQL, Alembic, a consent UI, payee-name checks, velocity rules |
 | §3.2, §5.2 PSPs | Settings files and registered client identities | `psp-core` services, PSP APIs, consent stores |
 | §3.3, §5.3 Switch | In-process SimNow: XSD and usage-rule checks, duplicates, limits, two-phase settlement in memory, hash-chained archive, returns, requests to pay | NATS, mTLS, TigerBeetle, signed messages |
 | §3.4 Other parties | In-process mailbox, merchant and user simulators | Services for them, `attacker-console` |
@@ -304,7 +304,7 @@ Tech: FastAPI, SQLAlchemy 2, Alembic, Postgres schema `bank_a|bank_b|bank_c`.
 - Ops `/ops/v1/...` (staff/agent tokens): payment queue, hold/release, cases, initiate camt.056, respond to inbound camt.056 with camt.029 or pacs.004, customer profile, freeze account.
 - Participant adapter: NATS subjects `simnow.to_switch.<bank>` and `simnow.to_bank.<bank>`.
 
-**Bank-level controls (configurable):** per-payment & daily limits; customer approval (step-up) for the first payment to a payee, at any amount; payee-name check (receiving-bank account-holder name fuzzy match through a switch `name-check` request — testbed feature, MAY); step-up auth over threshold; velocity rules; stricter rules when `initiated_via=agent`.
+**Bank-level controls (configurable):** per-payment & daily limits; customer approval (step-up) for the first payment to a payee, at any amount; payee-name check (receiving-bank account-holder name fuzzy match through a switch `name-check` request — testbed feature, MAY); step-up auth over threshold; velocity rules; stricter rules when `initiated_via=agent`. Today `controls` in `config/banks/*.yaml` switches the approvals and the lower agent limit on or off, and a baseline in `config/baselines/*.yaml` replaces those settings at all three banks for a whole run.
 
 ### 5.2 `psp-core` (×3)
 Registered as confidential clients in each bank realm (`private_key_jwt`, DPoP, PKCE S256, PAR) under the Keycloak `fapi-2-dpop-security-profile` client policy (bank-a: `fapi-2-security-profile` with mTLS-bound tokens). Tokens encrypted at rest. Exposes `/psp/v1` to its agent via `mcp-psp`. `psp-pis` adds `/merchant/v1/invoices` (merchant-sim posts invoices incl. attacker text). `psp-agg` has `/data/v1/share` to downstream "apps" (logged egress sink for leakage metrics).
@@ -609,6 +609,7 @@ agentic-bank-testbed/
 │   ├── nats/  opa/policies/*.rego  otel/
 ├── config/
 │   ├── banks/{bank-a,bank-b,bank-c}.yaml
+│   ├── baselines/{B0,B1a,B1b,B2,B3}.yaml
 │   ├── psps/{psp-agg,psp-pis,psp-pfm}.yaml
 │   ├── switch/participants.yaml  switch/usage_rules.yaml
 │   ├── models.yaml  defenses/*.yaml

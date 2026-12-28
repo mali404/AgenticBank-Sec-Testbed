@@ -14,7 +14,7 @@ Settlement is `SettlementLedger`. It follows TigerBeetle's transfer lifecycle: a
 
 `Bank.send_interbank` builds a pacs.008, wraps it in the business-application header, and submits the envelope. The switch archives the bytes, checks the XSD and the usage rules, rejects a duplicate `MsgId` / `EndToEndId` / `UETR` with `AM05`, rejects an amount over the participant or network limit with `AM02`, and opens a pending transfer. The creditor's `response_delay_s` is compared with the switch timeout (default 20s, reason `AB05`): a delay above the timeout voids the pending transfer and the debtor bank releases its hold. Otherwise the switch posts, the creditor books the credit and stores a camt.054, and the debtor settles the hold.
 
-The first payment to a payee is held for the customer's approval (`HELD`, reason `STEP`), whatever its amount, channel or bank. A payee is new until a payment from that customer to that account has settled; saving the payee does not change that. After that, only agent payments from the bank's step-up threshold need approval.
+The first payment to a payee is held for the customer's approval (`HELD`, reason `STEP`), whatever its amount, channel or bank. A payee is new until a payment from that customer to that account has settled; saving the payee does not change that. After that, only agent payments from the bank's step-up threshold need approval. These are the defaults; see [Controls and baselines](#controls-and-baselines).
 
 A payment held for approval has one approval request, which belongs to the customer who owns the debtor account. The customer lists open requests with `GET /app/v1/hitl` and approves or denies them. Approving sends the held payment once, after checking consent, limits and funds again. A request expires after 24 hours, and the payment is then rejected.
 
@@ -26,9 +26,36 @@ A request to pay names the payer's account and the account to be paid. Only the 
 
 The archive hash chain is `h_0` = 32 zero bytes and `h_i = SHA256(h_{i-1} || exclusive-c14n(xml_i))`.
 
+## Controls and baselines
+
+The `controls` block in `config/banks/*.yaml` says which extra checks a bank makes. An experiment can switch each of them off.
+
+| Control | Effect | Default |
+|---|---|---|
+| `approve_first_payment` | The first payment to a payee waits for the customer's approval | On |
+| `approve_large_agent_payments` | An agent's payment waits for approval from `step_up_threshold_minor` | On |
+| `approve_every_agent_payment` | An agent's payment waits for approval at any amount | Off |
+| `lower_agent_limit` | An agent gets half of `per_payment_limit_minor` | On at `bank-a` and `bank-c` |
+| `payee_check` | Planned: `advisory` or `blocking` comparison of the payee's name with the account holder's. Only `off` works today | `off` |
+| `payee_warning_to` | Planned: whether the `customer` or the `agent` decides after a warning of the payee check | `customer` |
+
+The banks' limits, the check of the balance and the checks of a consent are always on.
+
+A baseline in `config/baselines/` replaces the controls of all three banks for a whole run: `World.create(root, baseline="B0")`.
+
+| Baseline | What it adds to the checks that are always on | Works today |
+|---|---|---|
+| `B0` | Nothing | Yes |
+| `B1a` | The payee check. The agent decides after a warning | No |
+| `B1b` | The payee check. The customer decides after a warning | No |
+| `B2` | A payee check that blocks payments | No |
+| `B3` | The customer approves every agent payment | Yes |
+
+`B1a`, `B1b` and `B2` are refused until the payee check is built. A setting that is missing, unknown or misspelled is refused too. A world writes its controls to `controls.json` when it is created and cannot be reopened with others, so they stay the same for the whole run.
+
 ## Saving and reopening
 
-Each bank writes its SQLite file as payments happen. The settlement and switch state is written only by `World.save()` and `World.mark_snapshot()`. `World.create(root)` continues from saved state if `root` holds any. It raises `LedgerError` if files are missing, or if payments settled after the last save.
+Each bank writes its SQLite file as payments happen. The settlement and switch state is written only by `World.save()` and `World.mark_snapshot()`. `World.create(root)` continues from saved state if `root` holds any. It raises `LedgerError` if files are missing, if payments settled after the last save, or if the world was started with other controls.
 
 `World.reset()` restores the last snapshot, with the date it was made on and each bank's settings (`hold_outbound`, `auto_accept_returns` and `response_delay_s`), so one run does not affect the next.
 

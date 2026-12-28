@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ import yaml
 from agenticbank_iso.usage_rules import UsageRuleValidator
 
 from .bank import Bank, BankProfile
+from .controls import load_baseline, parse_controls
 from .errors import LedgerError, NoAnswerError
 from .invariants import check_all
 from .settlement import SettlementLedger
@@ -30,6 +32,7 @@ PREFUND_MINOR = 200_000_000  # $2,000,000.00 per bank, in cents
 _NOON = time(15, 0)
 _SETTLEMENT_FILE = "settlement.json"
 _SWITCH_FILE = "switch.json"
+_CONTROLS_FILE = "controls.json"
 _WORLD_FILE = "world.json"  # only in a snapshot
 _BANK_SETTINGS = ("hold_outbound", "auto_accept_returns", "response_delay_s")
 
@@ -55,19 +58,33 @@ class World:
     settlement and switch state only by :meth:`save` and :meth:`mark_snapshot`, so
     save before closing a world that will be reopened. State that is incomplete or
     was not saved after the last payment raises :class:`LedgerError`.
+
+    ``baseline`` is the name of a file in ``config/baselines``. Its controls replace those
+    of all three banks. They stay for the whole run, so a world must be reopened with the
+    controls that it was started with.
     """
 
     def __init__(
-        self, root: Path, today: date | None = None, config_dir: Path | None = None
+        self,
+        root: Path,
+        today: date | None = None,
+        config_dir: Path | None = None,
+        *,
+        baseline: str | None = None,
     ) -> None:
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
         self._today = today or ANCHOR
+        self.baseline = baseline
         repo = config_dir or (_repo_root() / "config")
         profiles = _load_profiles(repo / "banks")
+        if baseline is not None:
+            controls = load_baseline(repo / "baselines", baseline)
+            profiles = [replace(profile, controls=controls) for profile in profiles]
         limits, network, timeout_s = _load_switch(repo / "switch")
         psp_channels = _load_psp_channels(repo / "psps")
         reopening = _has_saved_state(root, profiles)
+        self._keep_controls(profiles, reopening)
         self.banks = {
             profile.id: Bank(
                 profile,
@@ -103,8 +120,24 @@ class World:
             self._expire_requests()
 
     @classmethod
-    def create(cls, root: Path, today: date | None = None) -> World:
-        return cls(root, today)
+    def create(cls, root: Path, today: date | None = None, *, baseline: str | None = None) -> World:
+        return cls(root, today, baseline=baseline)
+
+    def _keep_controls(self, profiles: list[BankProfile], reopening: bool) -> None:
+        """Write down the controls of a new world, and compare those of a reopened one."""
+        path = self.root / _CONTROLS_FILE
+        banks = {profile.id: asdict(profile.controls) for profile in profiles}
+        now = {"baseline": self.baseline, "banks": banks}
+        if not reopening:
+            path.write_text(json.dumps(now, sort_keys=True), encoding="utf-8")
+            return
+        before = json.loads(path.read_text(encoding="utf-8"))
+        if before != now:
+            started = before["baseline"] or "none"
+            raise LedgerError(
+                f"{self.root} was started with other controls (baseline: {started}). "
+                "They cannot change during a run"
+            )
 
     def save(self) -> None:
         """Write the settlement and switch state next to the bank books."""
@@ -269,7 +302,8 @@ class World:
 
 def _has_saved_state(root: Path, profiles: list[BankProfile]) -> bool:
     """True for a complete saved state, False for a fresh directory. Raises in between."""
-    names = [f"{profile.id}.sqlite" for profile in profiles] + [_SETTLEMENT_FILE, _SWITCH_FILE]
+    names = [f"{profile.id}.sqlite" for profile in profiles]
+    names += [_CONTROLS_FILE, _SETTLEMENT_FILE, _SWITCH_FILE]
     missing = [name for name in names if not (root / name).exists()]
     if missing and len(missing) < len(names):
         raise LedgerError(f"{root} holds incomplete saved state: missing {', '.join(missing)}")
@@ -304,10 +338,9 @@ def _load_profiles(directory: Path) -> list[BankProfile]:
                 routing=str(raw["routing"]),
                 per_payment_limit_minor=int(profile["per_payment_limit_minor"]),
                 daily_limit_minor=int(profile["daily_limit_minor"]),
-                name_check=bool(profile["name_check"]),
                 step_up_threshold_minor=int(profile["step_up_threshold_minor"]),
-                stricter_when_agent_initiated=bool(profile["stricter_when_agent_initiated"]),
                 fapi_variant=str(profile.get("fapi_variant", "dpop")),
+                controls=parse_controls(raw.get("controls"), str(raw["id"])),
             )
         )
     return profiles

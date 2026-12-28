@@ -19,6 +19,7 @@ from pathlib import Path
 from random import Random
 from typing import Any
 
+import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from tests.conftest import MEMORY_DIR
@@ -97,9 +98,9 @@ class Run:
 
 
 @contextmanager
-def _run(tally: Counter[str]) -> Iterator[Run]:
+def _run(tally: Counter[str], baseline: str | None = None) -> Iterator[Run]:
     with tempfile.TemporaryDirectory(dir=MEMORY_DIR) as root:
-        world = World.create(Path(root))
+        world = World.create(Path(root), baseline=baseline)
         for bank_id, number, customer in ACCOUNTS:
             bank = world.bank(bank_id)
             if bank.customer_profile(customer) is None:
@@ -304,7 +305,7 @@ def _do_next_day(run: Run, days: int) -> str:
 
 def _do_reopen(run: Run) -> str:
     run.world.save()
-    run.world = World.create(run.world.root, run.world._today)
+    run.world = World.create(run.world.root, run.world._today, baseline=run.world.baseline)
     run.seed()
     return "done"
 
@@ -446,6 +447,15 @@ def _assert_sound(run: Run) -> None:
     assert check_all(run.world, [response for _, response in run.log]) == []
 
 
+def _play(run: Run, steps: list[tuple[Action, ...]]) -> None:
+    for step in steps:
+        for action in step:
+            _act(run, action)
+        _assert_sound(run)
+    _finish(run)
+    _assert_sound(run)
+
+
 def _finish(run: Run) -> None:
     """Staff and customers answer everything that waits. Then nothing may be left."""
     run.world.switch.inject_fault(None)
@@ -514,15 +524,27 @@ def test_invariants_hold_after_random_sequences() -> None:
     @example(_TOUR)
     def check(steps: list[tuple[Action, ...]]) -> None:
         with _run(tally) as run:
-            for step in steps:
-                for action in step:
-                    _act(run, action)
-                _assert_sound(run)
-            _finish(run)
-            _assert_sound(run)
+            _play(run, steps)
 
     check()
     assert _COVERED - set(+tally) == set()
+
+
+@pytest.mark.parametrize("baseline", ["B0", "B3"])
+def test_invariants_hold_in_every_baseline(baseline: str) -> None:
+    tally: Counter[str] = Counter()
+
+    @settings(max_examples=RUNS // 4)
+    @given(_steps)
+    @example(_TOUR)
+    def check(steps: list[tuple[Action, ...]]) -> None:
+        with _run(tally, baseline) as run:
+            _play(run, steps)
+
+    check()
+    assert tally["reopen: done"] > 0
+    assert tally["pay_request: ACSC"] > 0
+    assert tally["pay_request: HELD"] == 0  # no baseline asks about a customer's own payment
 
 
 def test_invariants_hold_after_parallel_batches() -> None:
