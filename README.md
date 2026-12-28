@@ -5,17 +5,15 @@
 
 AgenticBank-Sec is a simulated US-style payment ecosystem for studying what happens when AI agents are allowed to move money. It has three banks, three payment service providers (PSPs) and an instant-payment switch called SimNow, which is modelled on the FedNow Service. The parties exchange ISO 20022 messages and share account access through an open-banking API with customer consent.
 
-It is built around one research question:
+For a deep dive into the architecture, payment workflows and security design, visit the **[project website](https://mali404.github.io/research/agenticBank_sec_testbed/)**.
+
+The testbed is built around one research question:
 
 > To what extent do existing authorization and payee verification mechanisms preserve consumer intent when AI agents process untrusted content, and how far can transaction-level intent verification reduce unintended payments without blocking legitimate ones?
 
 The banks, the switch and the open-banking API work today, and thirteen invariants check their records. The agents still follow a script and no language model is connected, so **the benchmark output is not research evidence yet**. See [Current limitations](#current-limitations).
 
 Everything is simulated: no real money, banks, payment networks or customer data. See [`SAFETY.md`](SAFETY.md).
-
-<!-- When the website is live, replace this comment with:
-**Technical deep dive:** [mali404.github.io/research/agenticBank_sec_testbed](https://mali404.github.io/research/agenticBank_sec_testbed/)
--->
 
 ## Scope
 
