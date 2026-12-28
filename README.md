@@ -200,6 +200,7 @@ docs/         setup guide, architecture, threat model and milestones
 **Compliance**
 
 - The open-banking API and the switch are inspired by FDX and FedNow. Neither is certified or compatible with the real service.
+- [`tests/unit/test_us_rules.py`](tests/unit/test_us_rules.py) checks 42 rules that a US instant-payment set-up should follow. The ones that the testbed doesn't follow yet are marked there as open gaps, most important first.
 - Of the 55 NIST SP 800-53 controls in the mapping, 26 are tested by running code, 17 only by reading files, and 12 are not implemented. The mapping is not a compliance claim.
 
 ## Use of AI tools
