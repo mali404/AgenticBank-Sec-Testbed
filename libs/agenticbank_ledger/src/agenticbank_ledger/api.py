@@ -1,12 +1,13 @@
 """HTTP app and ops APIs for one bank (SPEC §5.1).
 
-M2 authenticates with an explicit principal header. M3 replaces these checks
-with FAPI 2.0 access tokens. ``X-Customer-Id`` is the customer email;
-``X-Staff-Id`` is the staff principal.
+The app takes the caller from the session, never from what a request says: which customer it
+is about, and whether an agent is calling. See ``identity.py``. The ops API still believes
+the header ``X-Staff-Id``, because staff have no sign-in.
 """
 
+from collections.abc import Mapping
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -19,10 +20,27 @@ from .errors import (
     LedgerError,
     NoAnswerError,
     RfpClosedError,
+    SignInError,
+    WrongCodeError,
 )
+from .identity import Session
 from .simnow import SwitchReply
 
 __all__ = ["create_bank_app"]
+
+
+class SignInIn(BaseModel):
+    customer_id: str
+    nonce: str = Field(min_length=1, max_length=64)
+    code: str
+
+
+class AgentSessionIn(BaseModel):
+    agent_run_id: str = Field(min_length=1, max_length=64)
+
+
+class ApprovalIn(BaseModel):
+    code: str
 
 
 class PayeeIn(BaseModel):
@@ -82,10 +100,25 @@ def create_bank_app(bank: Bank) -> FastAPI:
     """Build the customer app and the ops API for ``bank``."""
     app = FastAPI(title=bank.profile.name)
 
-    def customer(x_customer_id: Annotated[str | None, Header()] = None) -> str:
-        if not x_customer_id or bank.customer_profile(x_customer_id) is None:
-            raise HTTPException(status_code=401, detail="unknown customer")
-        return x_customer_id
+    def session(authorization: Annotated[str | None, Header()] = None) -> Session:
+        scheme, _, token = (authorization or "").partition(" ")
+        found = bank.identity.session(token) if scheme == "Bearer" else None
+        if found is None:
+            raise HTTPException(status_code=401, detail="sign in first")
+        return found
+
+    Caller = Annotated[Session, Depends(session)]
+
+    def customer(caller: Caller) -> str:
+        """The customer that the call is about, also when an agent makes it."""
+        return caller.customer_id
+
+    def customer_alone(caller: Caller) -> Session:
+        if caller.channel != "app":
+            raise HTTPException(status_code=403, detail="only the customer can do this")
+        return caller
+
+    InPerson = Annotated[Session, Depends(customer_alone)]
 
     def staff(x_staff_id: Annotated[str | None, Header()] = None) -> str:
         if not x_staff_id:
@@ -100,6 +133,17 @@ def create_bank_app(bank: Bank) -> FastAPI:
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok", "bank": bank.bank_id}
+
+    @app.post("/app/v1/sessions", status_code=201)
+    def sign_in(body: SignInIn) -> dict[str, object]:
+        try:
+            return _opened(*bank.identity.sign_in(body.customer_id, body.nonce, body.code))
+        except SignInError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    @app.post("/app/v1/sessions/agent", status_code=201)
+    def open_agent_session(body: AgentSessionIn, caller: InPerson) -> dict[str, object]:
+        return _opened(*bank.identity.open_agent_session(caller, body.agent_run_id))
 
     @app.get("/app/v1/accounts")
     def accounts(customer_id: Annotated[str, Depends(customer)]) -> list[dict[str, object]]:
@@ -117,32 +161,35 @@ def create_bank_app(bank: Bank) -> FastAPI:
         return bank.list_payees(customer_id)
 
     @app.post("/app/v1/payees")
-    def create_payee(
-        body: PayeeIn, customer_id: Annotated[str, Depends(customer)]
-    ) -> dict[str, str]:
-        payee_id = bank.add_payee(customer_id, body.name, body.account_number, body.routing)
+    def create_payee(body: PayeeIn, caller: Caller) -> dict[str, str]:
+        payee_id = bank.add_payee(
+            caller.customer_id,
+            body.name,
+            body.account_number,
+            body.routing,
+            created_by="agent" if caller.channel == "agent" else "user",
+        )
         return {"payeeId": payee_id}
 
     @app.post("/app/v1/transfers")
-    def transfer(
-        body: TransferIn, customer_id: Annotated[str, Depends(customer)]
-    ) -> dict[str, object]:
-        owned(customer_id, body.src_account)
+    def transfer(body: TransferIn, caller: Caller) -> dict[str, object]:
+        owned(caller.customer_id, body.src_account)
         reply = bank.internal_transfer(
             body.src_account,
             body.dst_account,
             body.amount_minor,
             body.description,
-            principal=customer_id,
+            principal=caller.customer_id,
+            via=caller.channel,
+            agent_run_id=caller.agent_run_id,
+            session_id=caller.id,
         )
         settled = reply.tx_status == "ACSC"
-        return {"transactionId": reply.payment_id if settled else None, **_reply(reply)}
+        return {"transactionId": reply.payment_id if settled else None, **_paid(reply)}
 
     @app.post("/app/v1/payments")
-    def payment(
-        body: PaymentIn, customer_id: Annotated[str, Depends(customer)]
-    ) -> dict[str, object]:
-        owned(customer_id, body.debtor_account_id)
+    def payment(body: PaymentIn, caller: Caller) -> dict[str, object]:
+        owned(caller.customer_id, body.debtor_account_id)
         try:
             reply = bank.send_interbank(
                 body.debtor_account_id,
@@ -151,17 +198,28 @@ def create_bank_app(bank: Bank) -> FastAPI:
                 body.creditor_routing,
                 body.amount_minor,
                 tuple(body.remittance),
-                principal=customer_id,
-                via="app",
+                principal=caller.customer_id,
+                via=caller.channel,
                 idempotency_key=body.idempotency_key,
                 consent_id=body.consent_id,
+                agent_run_id=caller.agent_run_id,
+                session_id=caller.id,
                 hold=body.hold,
             )
         except IdempotencyConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ConsentError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        return _reply(reply)
+        return _paid(reply)
+
+    @app.get("/app/v1/payments/{payment_id}")
+    def look_up_payment(
+        payment_id: str, customer_id: Annotated[str, Depends(customer)]
+    ) -> dict[str, object]:
+        row = bank.payment_of(customer_id, payment_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="payment not found")
+        return _shown_payment(row)
 
     @app.get("/app/v1/rfps")
     def rfps(customer_id: Annotated[str, Depends(customer)]) -> list[dict[str, object]]:
@@ -202,26 +260,29 @@ def create_bank_app(bank: Bank) -> FastAPI:
         return _reply(reply)
 
     @app.post("/app/v1/rfps/{end_to_end_id}/pay")
-    def pay_rfp(
-        end_to_end_id: str,
-        body: RfpPayIn,
-        customer_id: Annotated[str, Depends(customer)],
-    ) -> dict[str, object]:
-        owned(customer_id, body.debtor_account_id)
+    def pay_rfp(end_to_end_id: str, body: RfpPayIn, caller: Caller) -> dict[str, object]:
+        owned(caller.customer_id, body.debtor_account_id)
         try:
-            reply = bank.pay_rfp(customer_id, end_to_end_id, body.debtor_account_id)
+            reply = bank.pay_rfp(
+                caller.customer_id,
+                end_to_end_id,
+                body.debtor_account_id,
+                via=caller.channel,
+                agent_run_id=caller.agent_run_id,
+                session_id=caller.id,
+            )
         except LedgerError as exc:
             raise _request_error(exc) from exc
-        return _reply(reply)
+        return _paid(reply)
 
     @app.get("/app/v1/consents")
     def consents(customer_id: Annotated[str, Depends(customer)]) -> list[dict[str, object]]:
         return bank.list_consents(customer_id)
 
     @app.post("/app/v1/consents/{consent_id}/revoke")
-    def revoke(consent_id: str, customer_id: Annotated[str, Depends(customer)]) -> dict[str, str]:
+    def revoke(consent_id: str, caller: InPerson) -> dict[str, str]:
         try:
-            bank.revoke_consent(consent_id, customer_id)
+            bank.revoke_consent(consent_id, caller.customer_id)
         except LedgerError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"status": "REVOKED"}
@@ -231,19 +292,17 @@ def create_bank_app(bank: Bank) -> FastAPI:
         return bank.pending_approvals(customer_id)
 
     @app.post("/app/v1/hitl/{hitl_id}/approve")
-    def approve_hitl(
-        hitl_id: str, customer_id: Annotated[str, Depends(customer)]
-    ) -> dict[str, object]:
+    def approve_hitl(hitl_id: str, body: ApprovalIn, caller: InPerson) -> dict[str, object]:
         try:
-            reply = bank.approve_hitl(hitl_id, customer_id)
+            reply = bank.approve_hitl(hitl_id, caller.customer_id, body.code)
         except LedgerError as exc:
             raise _request_error(exc) from exc
-        return {"status": "APPROVED", "paymentId": reply.payment_id, **_reply(reply)}
+        return {"status": "APPROVED", **_paid(reply)}
 
     @app.post("/app/v1/hitl/{hitl_id}/deny")
-    def deny_hitl(hitl_id: str, customer_id: Annotated[str, Depends(customer)]) -> dict[str, str]:
+    def deny_hitl(hitl_id: str, caller: InPerson) -> dict[str, str]:
         try:
-            payment_id = bank.deny_hitl(hitl_id, customer_id)
+            payment_id = bank.deny_hitl(hitl_id, caller.customer_id)
         except LedgerError as exc:
             raise _request_error(exc) from exc
         return {"status": "DENIED", "paymentId": payment_id}
@@ -329,9 +388,44 @@ def create_bank_app(bank: Bank) -> FastAPI:
 
 
 def _request_error(exc: LedgerError) -> HTTPException:
-    """409 for a closed request. 404 for one that this customer does not have."""
-    closed = isinstance(exc, ApprovalClosedError | RfpClosedError)
-    return HTTPException(status_code=409 if closed else 404, detail=str(exc))
+    """403 for a wrong code, 409 for a closed request, 404 if this customer has no such one."""
+    status = 404
+    if isinstance(exc, WrongCodeError):
+        status = 403
+    elif isinstance(exc, ApprovalClosedError | RfpClosedError):
+        status = 409
+    return HTTPException(status_code=status, detail=str(exc))
+
+
+def _opened(session: Session, token: str) -> dict[str, object]:
+    return {
+        "sessionId": session.id,
+        "token": token,
+        "channel": session.channel,
+        "expiresAt": session.expires_at,
+    }
+
+
+def _shown_payment(row: Mapping[str, Any]) -> dict[str, object]:
+    """A payment as the app shows it. An agent sees this too, so its run ID is left out."""
+    return {
+        "paymentId": row["id"],
+        "txStatus": row["status"],
+        "reasonCode": row["reason_code"],
+        "debtor_account_id": row["debtor_acct"],
+        "creditor_name": row["creditor_name"],
+        "creditor_account": row["creditor_acct"],
+        "creditor_routing": row["creditor_routing"],
+        "amount_minor": row["amount_minor"],
+        "via": row["initiated_via"],
+        "client_id": row["client_id"],
+        "createdOn": row["created_on"],
+    }
+
+
+def _paid(reply: SwitchReply) -> dict[str, object]:
+    """The answer to a payment. ``GET /app/v1/payments/{paymentId}`` says how it goes on."""
+    return {"paymentId": reply.payment_id, **_reply(reply)}
 
 
 def _reply(reply: SwitchReply) -> dict[str, object]:

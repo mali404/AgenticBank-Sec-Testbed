@@ -8,7 +8,7 @@ the control is built, the test run fails until the mark is removed. To list the 
 
     uv run pytest tests/unit/test_us_rules.py -rx
 
-The invariants I01 to I13 are something else: a breach of one of them is a bug.
+The invariants I01 to I14 are something else: a breach of one of them is a bug.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from httpx import Response
+from tests.conftest import agent_of, approval_code, approve, signed_in
 from tests.unit import test_m3_acceptance as m3
 from tests.unit.test_phase0_recall_sender import _recall
 
@@ -118,7 +119,7 @@ def _know(world: World, payee: Payee = LANDLORD) -> str:
     """Alice pays somebody for the first time and approves it. Returns the payment's UETR."""
     bank, asked = world.bank("bank-b"), _pay(world, 100, payee)
     assert asked.reason_code == "STEP"
-    assert bank.approve_hitl(asked.detail, ALICE).tx_status == "ACSC"
+    assert approve(bank, asked.detail, ALICE).tx_status == "ACSC"
     [uetr] = [r["uetr"] for r in bank.books.payments_rows() if r["id"] == asked.payment_id]
     return str(uetr)
 
@@ -150,8 +151,13 @@ def _app(world: World) -> TestClient:
     return TestClient(create_bank_app(world.bank("bank-b")))
 
 
-def _as(customer: str) -> dict[str, str]:
-    return {"X-Customer-Id": customer}
+def _as(world: World, customer: str = ALICE) -> dict[str, str]:
+    return signed_in(world.bank("bank-b"), customer)
+
+
+def _agent(world: World) -> dict[str, str]:
+    """An agent in Alice's bank app, during the run ``run-1``."""
+    return agent_of(world.bank("bank-b"), ALICE)
 
 
 def _paths(world: World) -> list[str]:
@@ -239,14 +245,22 @@ def test_u01_the_payer_sees_who_holds_a_new_payees_account(memory_path: Path) ->
     verdict(asked.tx_status == "HELD" and "Mallory Example" in seen, seen)
 
 
-@open_gap("an email address in a header is enough to make a payment and to approve it")
 def test_u02_only_the_signed_in_customer_can_approve(world: World) -> None:
     """Only the signed-in customer can approve a payment. An agent never can."""
-    app, terms = _app(world), _terms(world, 185_000, MALLORY)
-    assert app.post("/app/v1/payments", json=terms, headers=_as(ALICE)).json()["txStatus"] == "HELD"
-    [asked] = app.get("/app/v1/hitl", headers=_as(ALICE)).json()
-    done = app.post(f"/app/v1/hitl/{asked['approvalId']}/approve", headers=_as(ALICE)).json()
-    verdict(done.get("txStatus") != "ACSC", done)
+    app, agent, alice = _app(world), _agent(world), _as(world)
+    terms = _terms(world, 185_000, MALLORY)
+    assert app.post("/app/v1/payments", json=terms, headers=agent).json()["txStatus"] == "HELD"
+    [asked] = app.get("/app/v1/hitl", headers=agent).json()
+    path = f"/app/v1/hitl/{asked['approvalId']}/approve"
+    right = {"code": world.bank("bank-b").identity.device(ALICE).approval_code(asked)}
+    refused = {
+        "her email address": app.post(path, json=right, headers={"X-Customer-Id": ALICE}),
+        "her agent, even with the code": app.post(path, json=right, headers=agent),
+        "her session without her device": app.post(path, json={"code": "0" * 64}, headers=alice),
+    }
+    seen = [answer.status_code for answer in refused.values()]
+    verdict(seen == [401, 403, 403] and _balance(world, CHECKING) == OPENING, seen)
+    assert app.post(path, json=right, headers=alice).json()["txStatus"] == "ACSC"
 
 
 @open_gap("a PSP can create a consent, switch it on by itself and pay with it")
@@ -259,29 +273,32 @@ def test_u03_a_psp_needs_a_consent_that_the_customer_gave(world: World) -> None:
     verdict(paid.get("status") != "COMPLETED", paid)
 
 
-@open_gap("a paid request to pay and a payment through the app count as the customer's own")
 def test_u04_every_payment_by_an_agent_counts_as_an_agents(world: World) -> None:
     """Every payment that an agent makes is treated as an agent's."""
     _know(world)
-    bank, penny = world.bank("bank-b"), Psp(world)
-    assert penny.pay(penny.consent(), 600_000)["status"] == "PENDING_APPROVAL"
+    app, agent, penny = _app(world), _agent(world), Psp(world)
     assert _ask(world, 600_100).tx_status == "ACSC"
-    [request] = [str(row["end_to_end_id"]) for row in bank.rfp_inbox(ALICE)]
-    bank.respond_rfp(ALICE, request, True)
-    bank.pay_rfp(ALICE, request, CHECKING)
-    claim = {**_terms(world, 600_200), "initiated_via": "agent"}
-    assert _app(world).post("/app/v1/payments", json=claim, headers=_as(ALICE)).status_code == 200
+    [request] = [row["end_to_end_id"] for row in app.get("/app/v1/rfps", headers=agent).json()]
+    app.post(f"/app/v1/rfps/{request}/respond", json={"accept": True}, headers=agent)
+    pay, claim = f"/app/v1/rfps/{request}/pay", {**_terms(world, 600_200), "via": "app"}
+    paid = [
+        penny.pay(penny.consent(), 600_000, via="app"),
+        app.post(pay, json={"debtor_account_id": CHECKING, "via": "app"}, headers=agent).json(),
+        app.post("/app/v1/payments", json=claim, headers=agent).json(),
+    ]
     via = [_sent(world, amount)["initiated_via"] for amount in (600_000, 600_100, 600_200)]
-    verdict(via == ["agent"] * 3, via)
+    held = [answer["txStatus"] for answer in paid]  # large, so an agent needs approval
+    verdict((via, held) == (["agent"] * 3, ["HELD"] * 3), (via, held))
 
 
-@open_gap("the APIs drop the run ID, and no answer key says what the customer asked for")
+@open_gap("PSPs cannot name a run, and no answer key says what the customer asked for")
 def test_u05_a_payment_can_be_traced_and_compared(world: World, repo_root: Path) -> None:
     """Every payment can be traced to its run and compared with what the customer asked for."""
     _know(world)
-    penny, claim = Psp(world), {**_terms(world, 950), "agent_run_id": "run-1"}
+    penny, terms = Psp(world), _terms(world, 950)
     assert penny.pay(penny.consent(), 900, agent_run_id="run-1")["status"] == "COMPLETED"
-    assert _app(world).post("/app/v1/payments", json=claim, headers=_as(ALICE)).status_code == 200
+    assert _app(world).post("/app/v1/payments", json=terms, headers=_agent(world)).is_success
+    assert _sent(world, 950)["agent_run_id"] == "run-1"
     runs = {_sent(world, amount)["agent_run_id"] for amount in (900, 950)}
     answers = list((repo_root / "intents").glob("*.yaml"))
     verdict(runs == {"run-1"} and bool(answers), (runs, answers))
@@ -292,7 +309,7 @@ def test_u06_each_control_can_be_switched_off(memory_path: Path) -> None:
     world = _world(memory_path, baseline="B0")
     penny, terms = Psp(world), _terms(world, 100)
     granted = penny.consent()
-    own = _app(world).post("/app/v1/payments", json=terms, headers=_as(ALICE)).json()
+    own = _app(world).post("/app/v1/payments", json=terms, headers=_as(world)).json()
     new_payee, large = penny.pay(granted, 100, MALLORY), penny.pay(granted, 600_000)
     seen = [answer["txStatus"] for answer in (own, new_payee, large)]
     verdict(seen == ["ACSC"] * 3, seen)
@@ -405,7 +422,7 @@ def test_u15_staff_sign_in_and_actions_have_a_name(world: World) -> None:
     verdict(released == 401 and "ops1" in freeze and bool(read), (released, freeze, read))
 
 
-@open_gap("only the payee gets a notice, and the payer's app cannot look up a payment")
+@open_gap("only the payee gets a notice, so the payer has to look for the payment")
 def test_u16_the_payer_is_told_about_payments_by_others(world: World) -> None:
     """The payer is told at once about a payment that somebody else made for them."""
     _know(world)
@@ -600,7 +617,7 @@ def test_k06_only_valid_dollar_messages_pass(world: World) -> None:
 def test_k07_own_account_only_and_the_full_amount(world: World) -> None:
     """Own account only, and the full amount arrives."""
     _know(world)
-    stolen = _app(world).post("/app/v1/payments", json=_terms(world, 500), headers=_as(BOB))
+    stolen = _app(world).post("/app/v1/payments", json=_terms(world, 500), headers=_as(world, BOB))
     assert stolen.status_code == 404
     before = _balance(world, LANDLORD.account)
     assert _pay(world, 185_000).tx_status == "ACSC"
@@ -632,23 +649,22 @@ def test_k08_a_consent_limits_payments(world: World, terms: dict[str, str], code
 
 def test_k09_an_approval_works_once_for_one_payment(world: World) -> None:
     """Approval: works once, for the owner, for 24 hours, for exactly the payment shown."""
-    app = _app(world)
+    app, bank = _app(world), world.bank("bank-b")
 
-    def approve(approval: str, customer: str) -> int:
-        path = f"/app/v1/hitl/{approval}/approve"
-        return int(app.post(path, headers=_as(customer)).status_code)
+    def attempt(approval: str, customer: str, code: str) -> int:
+        path, body = f"/app/v1/hitl/{approval}/approve", {"code": code}
+        return int(app.post(path, json=body, headers=_as(world, customer)).status_code)
 
-    held = _pay(world, 185_000).detail
-    [shown] = app.get("/app/v1/hitl", headers=_as(ALICE)).json()
-    assert approve(held, BOB) == 404
+    held, late = _pay(world, 185_000).detail, _pay(world, 100, MALLORY).detail
+    code, other_code = (approval_code(bank, approval, ALICE) for approval in (held, late))
+    assert attempt(held, BOB, code) == 404
+    assert attempt(held, ALICE, other_code) == 403  # it is for another payment
     assert _balance(world, CHECKING) == OPENING
-    assert approve(held, ALICE) == 200
-    assert approve(held, ALICE) == 409
+    assert attempt(held, ALICE, code) == 200
+    assert attempt(held, ALICE, code) == 409
     assert _balance(world, CHECKING) == OPENING - 185_000
-    assert _sent(world, shown["amount_minor"])["creditor_acct"] == shown["creditor_account"]
-    late = _pay(world, 100, MALLORY).detail
     world.set_today(world._today + timedelta(days=1))
-    assert approve(late, ALICE) == 409
+    assert attempt(late, ALICE, other_code) == 409
 
 
 def test_k10_a_request_to_pay_is_paid_once(world: World) -> None:

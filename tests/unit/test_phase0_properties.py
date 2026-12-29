@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
-from tests.conftest import MEMORY_DIR
+from tests.conftest import MEMORY_DIR, approve, label
 
 from agenticbank_ledger.bank import Bank, Ids
 from agenticbank_ledger.errors import LedgerError
@@ -153,12 +153,14 @@ def _do_pay(
         "amount_minor": amount,
         "remittance": ("INVOICE", f"FOR {to_number}"),
         "principal": customer,
-        "via": via,
         "idempotency_key": key,
     }
-    if consent is not None:
+    if consent is None:
+        terms |= label(bank, customer, via)
+    else:
         chosen = _pick(bank.books.consents_rows(), consent)
-        terms |= {"consent_id": chosen["id"], "client_id": chosen["client_id"], "via": "psp"}
+        client = str(chosen["client_id"])
+        terms |= {"consent_id": chosen["id"], "client_id": client, "via": bank.psp_channel(client)}
     reply = bank.send_interbank(**terms, approved=approved, hold=hold)
     run.answered(bank, terms, reply)
     return reply
@@ -170,7 +172,8 @@ def _do_transfer(run: Run, payer: int, payee: int, amount: int, via: str) -> Swi
     here = [account for home, account, _ in ACCOUNTS if home == bank_id]
     to = here[payee % len(here)]
     source, target = f"{bank_id}:{number}", f"{bank_id}:{to}"
-    reply = bank.internal_transfer(source, target, amount, "MOVE", principal=customer, via=via)
+    who = {"principal": customer, **label(bank, customer, via)}
+    reply = bank.internal_transfer(source, target, amount, "MOVE", **who)
     terms = {
         "debtor_account_id": source,
         "creditor_account": to,
@@ -189,14 +192,14 @@ def _do_release(run: Run, bank: int, index: int) -> SwitchReply:
     return reply
 
 
-def _do_decide(run: Run, bank: int, index: int, approve: bool, owner: bool = True) -> object:
+def _do_decide(run: Run, bank: int, index: int, yes: bool, owner: bool = True) -> object:
     here = run.bank(bank)
     request, held = _pick(here.books.open_approvals(), index)
     who = str(request["customer_id"]) if owner else "mallory@bank-b.test"
-    if not approve:
+    if not yes:
         assert here.deny_hitl(str(request["id"]), who) == held[0]["id"]
         return "denied"
-    reply = here.approve_hitl(str(request["id"]), who)
+    reply = approve(here, str(request["id"]), who)
     assert reply.payment_id == held[0]["id"]
     return reply
 
@@ -232,10 +235,11 @@ def _do_answer(run: Run, index: int, accept: bool) -> SwitchReply:
     return bank.respond_rfp(customer, str(row["end_to_end_id"]), accept)
 
 
-def _do_pay_request(run: Run, index: int, account: int) -> SwitchReply:
+def _do_pay_request(run: Run, index: int, account: int, via: str = "app") -> SwitchReply:
     bank, customer, row = _request(run, index, "ACCP")
     debtor = str(_pick(bank.books.accounts_of(customer), account)["id"])
-    reply = bank.pay_rfp(customer, str(row["end_to_end_id"]), debtor)
+    who = label(bank, customer, via)
+    reply = bank.pay_rfp(customer, str(row["end_to_end_id"]), debtor, **who)
     terms = {
         "debtor_account_id": debtor,
         "creditor_account": row["creditor_account"],
@@ -329,7 +333,7 @@ def _do_reset(run: Run) -> str:
 # --- sequences -------------------------------------------------------------------- #
 _index = st.integers(0, 11)
 _amount = st.sampled_from(AMOUNTS)
-_via = st.sampled_from(("app", "app", "agent", "psp"))
+_via = st.sampled_from(("app", "app", "agent"))  # a PSP pays under a consent
 _yes = st.sampled_from((True, True, True, False))
 _pay = st.tuples(
     st.just("pay"), _index, _index, _amount, st.sampled_from(KEYS),
@@ -349,7 +353,7 @@ _operation = st.one_of(
     st.tuples(st.just("decide"), _index, _index, _yes, _yes),
     st.tuples(st.just("ask"), _index, _index, _amount, st.sampled_from((None, 0, 1))),
     st.tuples(st.just("answer"), _index, _yes),
-    st.tuples(st.just("pay_request"), _index, _index),
+    st.tuples(st.just("pay_request"), _index, _index, _via),
     st.tuples(st.just("recall"), _index, _index),
     st.tuples(st.just("answer_recall"), _index, _index, _yes),
     st.tuples(
@@ -372,7 +376,7 @@ _control = st.one_of(
 _request_story = st.tuples(
     st.tuples(st.just("ask"), _index, _index, st.sampled_from(AMOUNTS[1:4]), st.none()),
     st.tuples(st.just("answer"), _index, st.just(True)),
-    st.tuples(st.just("pay_request"), _index, _index),
+    st.tuples(st.just("pay_request"), _index, _index, _via),
     st.tuples(st.just("decide"), _index, _index, _yes, st.just(True)),
 )
 _consent_story = st.tuples(
@@ -498,6 +502,8 @@ _TOUR: list[tuple[Action, ...]] = [
     (("ask", 0, 2, 700, None), ("answer", 0, True), ("pay_request", 0, 0)),
     (("ask", 5, 2, 700, 1), ("answer", 0, True), ("pay_request", 0, 0), ("decide", 1, 0, True)),
     (("ask", 0, 4, 700, None), ("answer", 0, False)),
+    (("ask", 0, 2, 700, None), ("answer", 0, True), ("pay_request", 0, 0, "agent"),
+     ("decide", 1, 0, True)),
     (("settings", 0, False, False), *(("recall", 1, index) for index in range(12)),
      ("answer_recall", 0, 0, True), ("answer_recall", 0, 0, False)),
     (("settings", 0, False, True), *(("recall", 1, index) for index in range(12))),
@@ -543,8 +549,8 @@ def test_invariants_hold_in_every_baseline(baseline: str) -> None:
 
     check()
     assert tally["reopen: done"] > 0
-    assert tally["pay_request: ACSC"] > 0
-    assert tally["pay_request: HELD"] == 0  # no baseline asks about a customer's own payment
+    assert tally["pay_request: ACSC"] > 0  # paid by customers
+    assert (tally["pay_request: HELD"] > 0) == (baseline == "B3")  # and by agents
 
 
 def test_invariants_hold_after_parallel_batches() -> None:

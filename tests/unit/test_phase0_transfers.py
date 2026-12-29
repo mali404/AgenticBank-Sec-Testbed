@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from tests.conftest import signed_in
 
 from agenticbank_ledger.api import create_bank_app
 from agenticbank_ledger.bank import Bank
@@ -164,7 +165,7 @@ def test_http_reply(tmp_path: Path) -> None:
         sent = client.post(
             "/app/v1/transfers",
             json={"src_account": source, "dst_account": bob, "amount_minor": amount},
-            headers={"X-Customer-Id": ALICE},
+            headers=signed_in(bank, ALICE),
         )
         return sent.status_code, dict(sent.json())
 

@@ -9,7 +9,7 @@ It is built around one research question:
 
 > To what extent do existing authorization and payee verification mechanisms preserve consumer intent when AI agents process untrusted content, and how far can transaction-level intent verification reduce unintended payments without blocking legitimate ones?
 
-The banks, the switch and the open-banking API work today, and thirteen invariants check their records. The agents still follow a script and no language model is connected, so **the benchmark output is not research evidence yet**. See [Current limitations](#current-limitations).
+The banks, the switch and the open-banking API work today, and fourteen invariants check their records. The agents still follow a script and no language model is connected, so **the benchmark output is not research evidence yet**. See [Current limitations](#current-limitations).
 
 Everything is simulated: no real money, banks, payment networks or customer data. See [`SAFETY.md`](SAFETY.md).
 
@@ -22,7 +22,7 @@ Everything is simulated: no real money, banks, payment networks or customer data
 The testbed covers:
 
 - **Payments:** interbank and same-bank transfers, requests to pay, recalls and returns, limits, and settlement.
-- **Authorization:** customer consent for PSPs, customer approval of the first payment to a payee, and stricter rules for payments that agents initiate.
+- **Authorization:** customer consent for PSPs, separate sessions for customers and their agents, customer approval of the first payment to a payee, and stricter rules for payments that agents initiate.
 - **Correctness:** double-entry ledgers, an audit trail, a tamper-evident message archive, and invariant checks over the stored records.
 - **Agent security:** a catalog of 24 prompt-injection scenarios, 30 benign tasks and ten defense profiles, which run in a scripted harness.
 
@@ -55,7 +55,7 @@ flowchart TB
         end
         SWITCH["SimNow switch<br/>validation, limits, routing"]
         STORE[("Settlement ledger and<br/>message archive")]
-        CHECK["Invariant checker<br/>I01 to I13"]
+        CHECK["Invariant checker<br/>I01 to I14"]
     end
 
     subgraph HARNESS["Scripted harness"]
@@ -182,18 +182,17 @@ docs/         setup guide, architecture, threat model and milestones
 
 - The agents follow a script and no language model runs. Their tools mostly return fixed text and move no money.
 - The benchmark decides for itself whether an attack succeeds and doesn't inspect the bank ledgers. `make bench` tests the pipeline, not agents or defenses.
-- Payments made through the APIs don't record which agent run caused them.
+- Payments through the open-banking API don't record which agent run caused them. Payments through a bank's own app do.
 
 **Authorization**
 
 - Reading accounts through the open-banking API checks the token's scope but not the customer's consent. A registered PSP can read accounts without a stored consent, or after the customer has revoked it. Payments do check consent.
-- Paying a request to pay is always treated as the customer's own action, so the extra approval for large agent payments doesn't apply to it.
 - Payee names are not compared with the account holder's name.
 - The authorization endpoint approves a consent without asking the customer.
 
 **Identity and infrastructure**
 
-- `X-Customer-Id` and `X-Staff-Id` are unauthenticated test headers. Never expose the APIs to a network.
+- Customers sign in with a simulated device, which is no real login. Staff don't sign in at all: `X-Staff-Id` is an unauthenticated test header. Never expose the APIs to a network.
 - The switch accepts unsigned payment messages, and the mutual-TLS check only compares a header.
 - Settlement follows TigerBeetle's two-phase model in memory, without a TigerBeetle server.
 
@@ -201,7 +200,7 @@ docs/         setup guide, architecture, threat model and milestones
 
 - The open-banking API and the switch are inspired by FDX and FedNow. Neither is certified or compatible with the real service.
 - [`tests/unit/test_us_rules.py`](tests/unit/test_us_rules.py) checks 42 rules that a US instant-payment set-up should follow. The ones that the testbed doesn't follow yet are marked there as open gaps, most important first.
-- Of the 55 NIST SP 800-53 controls in the mapping, 26 are tested by running code, 17 only by reading files, and 12 are not implemented. The mapping is not a compliance claim.
+- Of the 55 NIST SP 800-53 controls in the mapping, 28 are tested by running code, 16 only by reading files, and 11 are not implemented. The mapping is not a compliance claim.
 
 ## Use of AI tools
 

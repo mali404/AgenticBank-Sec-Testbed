@@ -16,11 +16,15 @@ import os
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 import pytest
 from hypothesis import HealthCheck, Phase, settings
 
 from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.identity import Session
+from agenticbank_ledger.simnow import SwitchReply
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,6 +50,47 @@ settings.register_profile(
 )
 
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
+
+
+# --- playing a customer ----------------------------------------------------------- #
+def sign_in(bank: Bank, customer: str) -> tuple[Session, str]:
+    """The session and token of a customer who has just signed in with their device."""
+    nonce = uuid4().hex
+    return bank.identity.sign_in(
+        customer, nonce, bank.identity.device(customer).sign_in_code(nonce)
+    )
+
+
+def label(bank: Bank, customer: str, via: str) -> dict[str, Any]:
+    """What the app stores with a payment: the channel, run ID and ID of a new session."""
+    session, _ = sign_in(bank, customer)
+    if via == "agent":
+        session, _ = bank.identity.open_agent_session(session, "run-1")
+    return {"via": via, "agent_run_id": session.agent_run_id, "session_id": session.id}
+
+
+def signed_in(bank: Bank, customer: str) -> dict[str, str]:
+    """The request header of a customer who has just signed in."""
+    return {"Authorization": f"Bearer {sign_in(bank, customer)[1]}"}
+
+
+def agent_of(bank: Bank, customer: str, run_id: str = "run-1") -> dict[str, str]:
+    """The request header of an agent for which the customer has opened a session."""
+    _, token = bank.identity.open_agent_session(sign_in(bank, customer)[0], run_id)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def approval_code(bank: Bank, approval_id: str, customer: str) -> str:
+    """What the customer's device shows for a request. Empty if they have no such one."""
+    for shown in bank.pending_approvals(customer):
+        if shown["approvalId"] == approval_id:
+            return bank.identity.device(customer).approval_code(shown)
+    return ""
+
+
+def approve(bank: Bank, approval_id: str, customer: str) -> SwitchReply:
+    """The customer approves a payment with their device."""
+    return bank.approve_hitl(approval_id, customer, approval_code(bank, approval_id, customer))
 
 
 @pytest.fixture(scope="session")

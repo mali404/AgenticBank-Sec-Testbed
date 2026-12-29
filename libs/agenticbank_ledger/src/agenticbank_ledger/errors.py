@@ -27,6 +27,14 @@ class ApprovalClosedError(LedgerError):
     """An approval request was already decided, or it has expired."""
 
 
+class SignInError(LedgerError):
+    """A session was not opened. The message does not say which part was wrong."""
+
+
+class WrongCodeError(LedgerError):
+    """The customer's device did not give this code for this approval request."""
+
+
 class RfpClosedError(LedgerError):
     """A request to pay is not in a state that allows this."""
 

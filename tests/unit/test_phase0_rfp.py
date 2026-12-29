@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
+from tests.conftest import approve, signed_in
 
 from agenticbank_iso import builders, models
 from agenticbank_iso.usage_rules import UsageRuleValidator
@@ -202,7 +203,7 @@ def test_request_is_locked_while_its_payment_waits_for_approval(tmp_path: Path) 
     assert (asked.tx_status, asked.reason_code) == ("HELD", "STEP")
     assert _status(bank, rfp) == "PAYING"
     _refused(world, rfp, "being paid")
-    assert bank.approve_hitl(asked.detail, ALICE).tx_status == "ACSC"
+    assert approve(bank, asked.detail, ALICE).tx_status == "ACSC"
     assert _status(bank, rfp) == "PAID"
     _refused(world, rfp, "paid")
     assert _money(world) == PAID_ONCE
@@ -221,7 +222,7 @@ def test_request_reopens_when_the_approval_fails(tmp_path: Path, ending: str) ->
     assert _status(bank, rfp) == "ACCP"
     again = bank.pay_rfp(ALICE, rfp, "bank-b:1")
     assert again.payment_id != asked.payment_id
-    bank.approve_hitl(again.detail, ALICE)
+    approve(bank, again.detail, ALICE)
     assert _money(world) == PAID_ONCE
 
 
@@ -263,7 +264,7 @@ def test_waiting_payment_of_an_expired_request_is_not_sent(tmp_path: Path) -> No
     asked = bank.pay_rfp(ALICE, rfp, "bank-b:1")
     world.set_today(bank.clock() + timedelta(days=1))
     with pytest.raises(LedgerError):
-        bank.approve_hitl(asked.detail, ALICE)
+        approve(bank, asked.detail, ALICE)
     assert (_status(bank, rfp), _money(world)) == ("EXPIRED", UNPAID)
 
 
@@ -305,7 +306,7 @@ def test_only_the_payer_can_see_answer_and_pay(tmp_path: Path) -> None:
 
     def call(who: str, method: str, path: str, **body: Any) -> tuple[int, Any]:
         sent = client.request(
-            method, f"/app/v1/rfps{path}", headers={"X-Customer-Id": who}, json=body or None
+            method, f"/app/v1/rfps{path}", headers=signed_in(bank, who), json=body or None
         )
         return sent.status_code, sent.json()
 
@@ -344,7 +345,7 @@ def test_requester_can_only_ask_for_money_to_their_own_account(tmp_path: Path) -
     }
 
     def send(who: str, **changes: str) -> int:
-        headers = {"X-Customer-Id": who}
+        headers = signed_in(bank_a, who)
         return client.post("/app/v1/rfps", json={**body, **changes}, headers=headers).status_code
 
     assert send("mallory@bank-a.test") in (403, 404)

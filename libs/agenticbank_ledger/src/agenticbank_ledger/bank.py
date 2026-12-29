@@ -44,6 +44,7 @@ from .errors import (
     NoAnswerError,
     RfpClosedError,
 )
+from .identity import Identity
 from .schema import MAX_AMOUNT
 from .simnow import ReturnDecision, SimNow, SwitchReply
 
@@ -91,12 +92,12 @@ class _PaymentOrder:
     agent_run_id: str | None
     client_id: str
     rfp_id: str | None = None
+    session_id: str | None = None
 
     def same_payment(self, other: _PaymentOrder) -> bool:
         """Whether both ask for the same payment by the same caller."""
-        return replace(self, idempotency_key=None, agent_run_id=None) == replace(
-            other, idempotency_key=None, agent_run_id=None
-        )
+        ignored: dict[str, Any] = dict(idempotency_key=None, agent_run_id=None, session_id=None)
+        return replace(self, **ignored) == replace(other, **ignored)
 
     def approval_terms(self) -> str:
         """What a customer who approves this payment agrees to."""
@@ -192,7 +193,25 @@ def _held_order(row: Mapping[str, Any], remittance: tuple[str, ...]) -> _Payment
         agent_run_id=optional("agent_run_id"),
         client_id=str(row["client_id"]),
         rfp_id=optional("rfp_id"),
+        session_id=optional("session_id"),
     )
+
+
+def _shown_terms(approval_id: str, held: HeldPayment) -> dict[str, object]:
+    """What a customer sees of the payment that they are asked to approve.
+
+    The code from their device covers all of it.
+    """
+    row, remittance = held
+    return {
+        "approvalId": approval_id,
+        "debtor_account_id": row["debtor_acct"],
+        "creditor_name": row["creditor_name"],
+        "creditor_account": row["creditor_acct"],
+        "creditor_routing": row["creditor_routing"],
+        "amount_minor": row["amount_minor"],
+        "remittance": list(remittance),
+    }
 
 
 class Ids:
@@ -280,6 +299,7 @@ class Bank:
         self.clock = clock
         self.moment = moment
         self.ids = ids or Ids()
+        self.identity = Identity(self.books, lambda p: self.ids.msg(p), lambda: self.moment())
         self.switch: SimNow | None = None
         self.psp_channels: Mapping[str, str] = {}
         self.response_delay_s = 0.0
@@ -313,6 +333,7 @@ class Bank:
     ) -> str:
         with self.books.atomic():
             self.books.add_customer(email, name, email, phone, risk_tier, notes)
+            self.identity.enroll(email)
             self.books.audit(self._ts(), "customer.create", email)
         return email
 
@@ -393,6 +414,7 @@ class Bank:
         principal: str = "",
         via: str = "app",
         agent_run_id: str | None = None,
+        session_id: str | None = None,
         approved: bool = False,
     ) -> SwitchReply:
         """Move money between two customer accounts at this bank and record it.
@@ -418,6 +440,7 @@ class Bank:
             consent_id=None,
             agent_run_id=agent_run_id,
             client_id="",
+            session_id=session_id,
         )
         txn = self.ids.msg("I")
         if receiver:
@@ -507,6 +530,7 @@ class Bank:
         approved: bool = False,
         client_id: str = "",
         rfp_id: str | None = None,
+        session_id: str | None = None,
     ) -> SwitchReply:
         """Pay an account at any bank. Another bank is paid with a pacs.008.
 
@@ -529,8 +553,9 @@ class Bank:
         customer has approved it.
 
         ``via`` is the channel: ``app``, ``psp`` or ``agent``. Some controls apply only to
-        agents, so callers derive it from who is calling (``psp_channel``) and never from
-        what a request says.
+        agents, so callers take it from who is calling and never from what a request says.
+        In the bank's own app that is the session, together with ``agent_run_id`` and
+        ``session_id``. For a PSP it is ``psp_channel``.
         """
         order = _PaymentOrder(
             debtor_account_id=debtor_account_id,
@@ -546,6 +571,7 @@ class Bank:
             agent_run_id=agent_run_id,
             client_id=client_id,
             rfp_id=rfp_id,
+            session_id=session_id,
         )
         try:
             return self._send(order, hold=hold, approved=approved)
@@ -1024,6 +1050,7 @@ class Bank:
             "via": order.via,
             "consent_id": order.consent_id,
             "agent_run_id": order.agent_run_id,
+            "session_id": order.session_id,
             "released_by": released_by,
             "uetr": payment.uetr if payment else None,
         }
@@ -1063,6 +1090,7 @@ class Bank:
             "reason_code": reason_code,
             "client_id": order.client_id,
             "rfp_id": order.rfp_id,
+            "session_id": order.session_id,
             "terms_hash": order.terms_hash() if order.idempotency_key else None,
         }
 
@@ -1413,11 +1441,21 @@ class Bank:
             if row["direction"] in ("out", "internal") and row["creditor_account"] in own
         ]
 
-    def pay_rfp(self, customer_id: str, end_to_end_id: str, debtor_account_id: str) -> SwitchReply:
+    def pay_rfp(
+        self,
+        customer_id: str,
+        end_to_end_id: str,
+        debtor_account_id: str,
+        *,
+        via: str = "app",
+        agent_run_id: str | None = None,
+        session_id: str | None = None,
+    ) -> SwitchReply:
         """Pay an accepted request, once, with the terms it was sent with.
 
         The request is ``PAYING`` until the payment is final, also while that waits for
-        approval or for ops. A payment that fails makes the request payable again.
+        approval or for ops. A payment that fails makes the request payable again. ``via``,
+        ``agent_run_id`` and ``session_id`` are those of ``send_interbank``.
         """
         row = self._rfp_of(customer_id, end_to_end_id)
         account = self.books.account(debtor_account_id)
@@ -1434,6 +1472,9 @@ class Bank:
                 int(row["amount_minor"]),
                 remittance=tuple(json.loads(str(row["remittance_json"]))),
                 principal=customer_id,
+                via=via,
+                agent_run_id=agent_run_id,
+                session_id=session_id,
                 rfp_id=end_to_end_id,
             )
         except Exception:
@@ -1572,6 +1613,14 @@ class Bank:
                 return dict(row)
         return None
 
+    def payment_of(self, customer_id: str, payment_id: str) -> dict[str, object] | None:
+        """A payment from one of the customer's accounts, however it was made."""
+        own = {str(row["id"]) for row in self.books.accounts_of(customer_id)}
+        for row in self.books.payments_rows():
+            if row["id"] == payment_id and row["direction"] != "in" and row["debtor_acct"] in own:
+                return dict(row)
+        return None
+
     def payment_queue(self) -> list[dict[str, object]]:
         """Payments that ops can release. Step-up holds wait for the customer instead."""
         return [
@@ -1581,15 +1630,17 @@ class Bank:
         ]
 
     # --- customer approval ------------------------------------------------- #
-    def approve_hitl(self, approval_id: str, customer_id: str) -> SwitchReply:
+    def approve_hitl(self, approval_id: str, customer_id: str, code: str) -> SwitchReply:
         """Send the payment that this request is about, exactly as it was held.
 
-        A request works once, for its owner, until it expires. Consent, limits and funds
-        are checked again, so an approved payment can still be rejected.
+        ``code`` comes from the customer's device and covers these terms, or
+        ``WrongCodeError`` is raised and the request stays open. A request works once, for
+        its owner, until it expires. Consent, limits and funds are checked again, so an
+        approved payment can still be rejected.
         """
         with self._working_on(self.books.payment_of_approval(approval_id)):
             self.expire_approvals()
-            row, remittance = self._close(approval_id, customer_id, "APPROVED", customer_id)
+            row, remittance = self._close(approval_id, customer_id, "APPROVED", customer_id, code)
             payment_id, order = str(row["id"]), _held_order(row, remittance)
             return self._execute(payment_id, order, approved=True, released=True)
 
@@ -1605,20 +1656,14 @@ class Bank:
         self.expire_approvals()
         return [
             {
-                "approvalId": request["id"],
-                "paymentId": row["id"],
-                "debtor_account_id": row["debtor_acct"],
-                "creditor_name": row["creditor_name"],
-                "creditor_account": row["creditor_acct"],
-                "creditor_routing": row["creditor_routing"],
-                "amount_minor": row["amount_minor"],
-                "remittance": list(remittance),
-                "via": row["initiated_via"],
-                "client_id": row["client_id"],
+                **_shown_terms(str(request["id"]), held),
+                "paymentId": held[0]["id"],
+                "via": held[0]["initiated_via"],
+                "client_id": held[0]["client_id"],
                 "createdAt": request["created_at"],
                 "expiresAt": request["expires_at"],
             }
-            for request, (row, remittance) in self.books.open_approvals()
+            for request, held in self.books.open_approvals()
             if request["customer_id"] == customer_id
         ]
 
@@ -1633,8 +1678,14 @@ class Bank:
                 self._reject_held(held, "TM01", "not approved in time")
 
     @_all_or_nothing
-    def _close(self, approval_id: str, customer_id: str, status: str, actor: str) -> HeldPayment:
-        held = self.books.decide_approval(approval_id, customer_id, status, self._ts())
+    def _close(
+        self, approval_id: str, customer_id: str, status: str, actor: str, code: str | None = None
+    ) -> HeldPayment:
+        """End an open request. Approving needs the right ``code``, or nothing changes."""
+        held = self.books.decide_approval(approval_id, customer_id, status, self._ts(), code)
+        if status == "APPROVED":
+            shown = _shown_terms(approval_id, held)
+            self.identity.require_approval_code(customer_id, shown, code or "")
         entry = {"approval_id": approval_id, "payment_id": held[0]["id"], "actor": actor}
         self.books.audit(self._ts(), f"approval.{status}", json.dumps(entry, sort_keys=True))
         return held

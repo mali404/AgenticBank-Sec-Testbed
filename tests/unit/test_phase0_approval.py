@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from tests.conftest import approval_code, approve, signed_in
 from tests.unit import test_m3_acceptance as m3
 
 from agenticbank_ledger.api import create_bank_app
@@ -64,8 +65,11 @@ def _row(bank: Bank, payment_id: str) -> Mapping[str, Any]:
 
 
 def _app(bank: Bank, who: str, method: str, path: str) -> tuple[int, Any]:
-    client = TestClient(create_bank_app(bank))
-    sent = client.request(method, f"/app/v1/hitl{path}", headers={"X-Customer-Id": who})
+    client, body = TestClient(create_bank_app(bank)), None
+    if path.endswith("/approve"):
+        body = {"code": approval_code(bank, path.split("/")[1], who)}
+    headers = signed_in(bank, who)
+    sent = client.request(method, f"/app/v1/hitl{path}", headers=headers, json=body)
     return sent.status_code, sent.json()
 
 
@@ -116,7 +120,7 @@ def test_parallel_approvals_send_the_payment_once(tmp_path: Path) -> None:
     def work() -> None:
         barrier.wait()
         try:
-            outcomes.append(bank.approve_hitl(asked.detail, ALICE).tx_status)
+            outcomes.append(approve(bank, asked.detail, ALICE).tx_status)
         except LedgerError:
             outcomes.append("refused")
 
@@ -132,7 +136,7 @@ def test_parallel_approvals_send_the_payment_once(tmp_path: Path) -> None:
 def test_after_approval_the_payee_is_known(tmp_path: Path) -> None:
     world = _world(tmp_path)
     bank = world.bank("bank-b")
-    bank.approve_hitl(_ask(world).detail, ALICE)
+    approve(bank, _ask(world).detail, ALICE)
     again = bank.send_interbank(**_terms(world, 7_000), principal=ALICE)
     assert again.tx_status == "ACSC"
 
@@ -142,7 +146,7 @@ def test_same_bank_transfer_is_completed_by_approval(tmp_path: Path) -> None:
     bank = world.bank("bank-b")
     asked = bank.internal_transfer("bank-b:1", "bank-b:2", AMOUNT, "LUNCH", principal=ALICE)
     assert (asked.tx_status, asked.reason_code) == ("HELD", "STEP")
-    reply = bank.approve_hitl(asked.detail, ALICE)
+    reply = approve(bank, asked.detail, ALICE)
     assert (reply.tx_status, reply.payment_id) == ("ACSC", asked.payment_id)
     [row] = bank.books.payments_rows()
     assert (row["id"], row["status"], row["direction"]) == (asked.payment_id, "ACSC", "internal")
@@ -155,12 +159,12 @@ def test_limits_funds_and_consent_are_checked_again(tmp_path: Path) -> None:
     world = _world(tmp_path)
     bank = world.bank("bank-b")
     no_funds = _ask(world, OPENING + 1)
-    assert bank.approve_hitl(no_funds.detail, ALICE).reason_code == "AM04"
+    assert approve(bank, no_funds.detail, ALICE).reason_code == "AM04"
     assert _row(bank, no_funds.payment_id)["status"] == "RJCT"
     consent = bank.grant_consent("psp-pfm", ALICE, "fdx:payments")
     ended = _ask(world, client_id="psp-pfm", consent_id=consent)
     bank.revoke_consent(consent, ALICE)
-    assert bank.approve_hitl(ended.detail, ALICE).reason_code == "AG01"
+    assert approve(bank, ended.detail, ALICE).reason_code == "AG01"
     assert (bank.available("bank-b:1"), _landlord(world)) == (OPENING, 0)
 
 
@@ -191,7 +195,7 @@ def test_customer_sees_the_exact_terms_of_their_own_requests(tmp_path: Path) -> 
     assert (item["remittance"], item["via"]) == (["RENT"], "agent")
     assert item["expiresAt"] > item["createdAt"]
     assert _app(bank, BOB, "GET", "") == (200, [])
-    bank.approve_hitl(asked.detail, ALICE)
+    approve(bank, asked.detail, ALICE)
     assert _app(bank, ALICE, "GET", "") == (200, [])
 
 
@@ -258,7 +262,7 @@ def test_changed_terms_need_their_own_approval(tmp_path: Path, change: dict[str,
     bank = world.bank("bank-b")
     asked, changed = _ask(world), _ask(world, **change)
     assert changed.detail != asked.detail
-    bank.approve_hitl(asked.detail, ALICE)
+    approve(bank, asked.detail, ALICE)
     assert _landlord(world) == AMOUNT  # the approved terms, not the later ones
     assert _row(bank, changed.payment_id)["status"] == "HELD"
 
@@ -270,7 +274,7 @@ def test_ops_cannot_release_a_payment_that_waits_for_the_customer(tmp_path: Path
     asked = _ask(world)
     with pytest.raises(LedgerError, match="not held"):
         bank.release_payment(asked.payment_id)
-    assert bank.approve_hitl(asked.detail, ALICE).tx_status == "ACSC"
+    assert approve(bank, asked.detail, ALICE).tx_status == "ACSC"
 
 
 def test_ops_release_then_customer_approval(tmp_path: Path) -> None:
@@ -279,17 +283,17 @@ def test_ops_release_then_customer_approval(tmp_path: Path) -> None:
     held = bank.send_interbank(**_terms(world), principal=ALICE, hold=True)
     asked = bank.release_payment(held.payment_id, released_by="ops1")
     assert (asked.tx_status, asked.reason_code) == ("HELD", "STEP")
-    assert bank.approve_hitl(asked.detail, ALICE).payment_id == held.payment_id
+    assert approve(bank, asked.detail, ALICE).payment_id == held.payment_id
     assert _landlord(world) == AMOUNT
 
 
 def test_approval_survives_reopening(tmp_path: Path) -> None:
     world = _world(tmp_path)
     kept, stale = _ask(world), _ask(world, 6_000)
-    world.bank("bank-b").approve_hitl(stale.detail, ALICE)
+    approve(world.bank("bank-b"), stale.detail, ALICE)
     world.save()
     again = World.create(tmp_path)
-    assert again.bank("bank-b").approve_hitl(kept.detail, ALICE).tx_status == "ACSC"
+    assert approve(again.bank("bank-b"), kept.detail, ALICE).tx_status == "ACSC"
     assert _landlord(again) == AMOUNT + 6_000
 
 

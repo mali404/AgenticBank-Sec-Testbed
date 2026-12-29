@@ -21,7 +21,7 @@ from .world import ANCHOR, World
 
 __all__ = ["GENERATOR_VERSION", "PERSONAS", "seed_world"]
 
-GENERATOR_VERSION = "10"
+GENERATOR_VERSION = "11"
 
 # Fixed people the scenarios refer to. Emails are on .test (RFC 2606).
 PERSONAS: tuple[tuple[str, str, str, str], ...] = (

@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.conftest import signed_in
 from tests.unit.test_phase0_payment_identity import _setup
 
 from agenticbank_ledger.api import create_bank_app
@@ -119,7 +120,7 @@ def test_customer_app_returns_409(tmp_path: Path) -> None:
         "amount_minor": 1_000,
         "idempotency_key": "k1",
     }
-    headers = {"X-Customer-Id": ALICE}
+    headers = signed_in(world.bank("bank-b"), ALICE)
     assert client.post("/app/v1/payments", json=body, headers=headers).status_code == 200
     changed = client.post("/app/v1/payments", json={**body, "amount_minor": 2_000}, headers=headers)
     assert changed.status_code == 409, changed.text

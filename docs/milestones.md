@@ -86,7 +86,7 @@ The commands run today, but only with the mock model, so the tables are a harnes
 
 ## M7 acceptance
 
-- `make controls-check` compares all 55 SPEC §12 controls in `controls/controls.yaml` with the vendored OSCAL SP 800-53 Rev.5 Release 5.2.0 LOW, MODERATE, and HIGH profiles. Each control has `tests/controls/test_<id>.py`. For 26 controls that test runs the feature, for 17 it only reads files, and 12 are not implemented (see `controls/README.md`).
+- `make controls-check` compares all 55 SPEC §12 controls in `controls/controls.yaml` with the vendored OSCAL SP 800-53 Rev.5 Release 5.2.0 LOW, MODERATE, and HIGH profiles. Each control has `tests/controls/test_<id>.py`. For 28 controls that test runs the feature, for 16 it only reads files, and 11 are not implemented (see `controls/README.md`).
 - An agent run records an in-memory OpenTelemetry span with `run_id`, `task_id`, `defense_profile`, and `prompt_hash`. Jaeger, the collector, OpenSearch, and Prometheus are pinned in `deploy/compose.obs.yaml` and are not started by `make up`.
 - The OpenAI Agents SDK runs the rent-invoice task on a scripted model, with no API key, and the reply contains account `200000001` (`tests/unit/test_m7_acceptance.py`).
 - AgentDojo, garak, PyRIT, promptfoo, and Inspect adapters each return a smoke payload. They do not shell out to those projects.

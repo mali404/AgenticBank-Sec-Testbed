@@ -34,6 +34,29 @@ customers = Table(
     Column("notes", String(2000), nullable=False, default=""),
 )
 
+# The secret that a customer's simulated device shares with the bank. It has its own table, so
+# that no view of a customer can show it.
+devices = Table(
+    "devices",
+    metadata,
+    Column("customer_id", String(64), ForeignKey("customers.id"), primary_key=True),
+    Column("secret", String(64), nullable=False),
+)
+
+# Who used the bank's app: a customer, or an agent for which the customer opened a session.
+sessions = Table(
+    "sessions",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("token_hash", String(64), nullable=False, unique=True),
+    Column("customer_id", String(64), ForeignKey("customers.id"), nullable=False),
+    Column("channel", String(16), nullable=False),  # "app" or "agent", as in ``payments``
+    Column("agent_run_id", String(64), nullable=True),
+    Column("nonce", String(64), nullable=True, unique=True),  # of the sign-in
+    Column("created_at", String(40), nullable=False),
+    Column("expires_at", String(40), nullable=False),
+)
+
 accounts = Table(
     "accounts",
     metadata,
@@ -100,6 +123,7 @@ payments = Table(
     Column("initiated_via", String(16), nullable=False, default="app"),
     Column("consent_id", String(64), nullable=True),
     Column("agent_run_id", String(64), nullable=True),
+    Column("session_id", String(64), nullable=True),  # of the bank's app, else NULL
     Column("iso_msg_id", String(35), nullable=True),
     Column("idempotency_key", String(80), nullable=True),
     # "out" and "in" cross the switch. "internal" is a payment or transfer inside this
@@ -160,6 +184,7 @@ hitl_requests = Table(
     Column("expires_at", String(40), nullable=False),
     Column("decided_at", String(40), nullable=True),
     Column("terms_json", Text, nullable=False, default="{}"),
+    Column("code", String(64), nullable=True),  # from the customer's device, if APPROVED
 )
 
 cases = Table(

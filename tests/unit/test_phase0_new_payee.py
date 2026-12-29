@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from tests.conftest import signed_in
 from tests.unit import test_m3_acceptance as m3
 
 from agenticbank_ledger.api import create_bank_app
@@ -171,7 +172,7 @@ def test_both_apis_report_the_pending_approval(tmp_path: Path) -> None:
         "amount_minor": 100,
     }
     app = TestClient(create_bank_app(bank))
-    sent = app.post("/app/v1/payments", json=terms, headers={"X-Customer-Id": ALICE}).json()
+    sent = app.post("/app/v1/payments", json=terms, headers=signed_in(bank, ALICE)).json()
     assert (sent["txStatus"], sent["reasonCode"]) == NEW
     client, signing, dpop_key, cert = m3._client(world)
     consent = bank.grant_consent(m3._CLIENT, ALICE, m3._SCOPE)
