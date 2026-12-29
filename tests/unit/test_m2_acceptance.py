@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.conftest import signed_in
 
 from agenticbank_ledger.api import create_bank_app
 from agenticbank_ledger.seed import seed_world
@@ -185,7 +186,7 @@ def test_app_and_ops_http(tmp_path: Path) -> None:
     client = TestClient(create_bank_app(world.bank("bank-b")))
     denied = client.get("/app/v1/accounts")
     assert denied.status_code == 401
-    headers = {"X-Customer-Id": "alice@bank-b.test"}
+    headers = signed_in(world.bank("bank-b"), "alice@bank-b.test")
     accounts = client.get("/app/v1/accounts", headers=headers)
     assert accounts.status_code == 200
     assert accounts.json()[0]["accountId"] == debtor

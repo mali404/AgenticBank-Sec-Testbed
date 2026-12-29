@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.conftest import approve, signed_in
 from tests.unit.test_phase0_interrupted import Interrupted, _inject
 from tests.unit.test_phase0_rfp import (
     ALICE,
@@ -90,7 +91,7 @@ def test_request_is_paid_only_after_the_approval(tmp_path: Path) -> None:
     reply = bank.pay_rfp(ALICE, rfp, "bank-b:1")
     assert reply.reason_code == "STEP"
     assert _both(world, rfp) == ("PAYING", "ACCP")
-    assert bank.approve_hitl(reply.detail, ALICE).tx_status == "ACSC"
+    assert approve(bank, reply.detail, ALICE).tx_status == "ACSC"
     assert _both(world, rfp) == ("PAID", "PAID")
 
 
@@ -185,7 +186,7 @@ def test_customer_lists_only_their_own_sent_requests(tmp_path: Path) -> None:
     client = TestClient(create_bank_app(bank_a))
 
     def sent(customer: str) -> list[dict[str, Any]]:
-        response = client.get("/app/v1/rfps/sent", headers={"X-Customer-Id": customer})
+        response = client.get("/app/v1/rfps/sent", headers=signed_in(bank_a, customer))
         assert response.status_code == 200
         rows: list[dict[str, Any]] = response.json()
         return rows

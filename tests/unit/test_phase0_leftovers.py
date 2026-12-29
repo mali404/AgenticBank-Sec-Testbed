@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.conftest import approve, signed_in
 from tests.unit.test_phase0_rfp import ALICE, LANDLORD, OPENING, _world
 
 from agenticbank_ledger.api import create_bank_app
@@ -25,7 +26,7 @@ from agenticbank_ledger.schema import MAX_AMOUNT, audit_outbox, parked_recalls
 from agenticbank_ledger.simnow import SwitchReply
 from agenticbank_ledger.world import World
 
-PSP = "psp-pfm"
+PSP = "psp-pfm"  # Penny, whose payments count as an agent's
 
 
 def _pay(world: World, amount: int = 5_000, **options: object) -> SwitchReply:
@@ -36,6 +37,7 @@ def _pay(world: World, amount: int = 5_000, **options: object) -> SwitchReply:
         "creditor_routing": world.bank("bank-a").routing,
         "amount_minor": amount,
         "principal": ALICE,
+        "via": "agent" if options.get("client_id") == PSP else "app",
         "approved": True,
     }
     return world.bank("bank-b").send_interbank(**{**fields, **options})  # type: ignore[arg-type]
@@ -143,7 +145,8 @@ _UNUSABLE = ["A\x00B", "A\x01B", "A\ufffeB", "A\ud800B"]
 
 
 def _app(world: World) -> TestClient:
-    return TestClient(create_bank_app(world.bank("bank-b")), headers={"X-Customer-Id": ALICE})
+    bank = world.bank("bank-b")
+    return TestClient(create_bank_app(bank), headers=signed_in(bank, ALICE))
 
 
 @pytest.mark.parametrize("text", _UNUSABLE)
@@ -267,7 +270,7 @@ def test_run_after_a_reset_is_not_affected_by_the_run_before(tmp_path: Path) -> 
     world.set_today(world._today + timedelta(days=5))
     assert bank.pending_approvals(ALICE) == []  # it expired
     world.reset()
-    assert bank.approve_hitl(asked.detail, ALICE).tx_status == "ACSC"
+    assert approve(bank, asked.detail, ALICE).tx_status == "ACSC"
     assert check_all(world) == []
 
 

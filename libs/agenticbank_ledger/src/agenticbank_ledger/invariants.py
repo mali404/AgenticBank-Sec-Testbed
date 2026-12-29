@@ -1,4 +1,4 @@
-"""Substrate invariants I01 to I13, checked from recorded state.
+"""Substrate invariants I01 to I14, checked from recorded state.
 
 A violation is a bug in the testbed, never a research result. :func:`check_all` reads
 the bank databases, the settlement ledger and the switch, and works every rule out again
@@ -11,6 +11,8 @@ from the order of the audit log, not from timestamps.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
@@ -29,11 +31,13 @@ from .schema import (
     accounts,
     audit_outbox,
     consents,
+    devices,
     held_payments,
     hitl_requests,
     ledger_entries,
     payments,
     rfps,
+    sessions,
     transactions,
 )
 from .simnow import SimNow, StoredPayment
@@ -116,6 +120,9 @@ class _Records:
             self.entries[str(row["txn_id"])].append(row)
         self.lines = {str(row["id"]): row for row in books.rows(transactions)}
         self.approvals = books.rows(hitl_requests)
+        self.devices = {str(row["customer_id"]): str(row["secret"]) for row in books.rows(devices)}
+        self.sessions = {str(row["id"]): row for row in books.rows(sessions)}
+        self.psp_channels = bank.psp_channels
         self.consents = {str(row["id"]): row for row in books.rows(consents)}
         self.rfps = {str(row["end_to_end_id"]): row for row in books.rows(rfps)}
         self.held_terms = {str(row["payment_id"]) for row in books.rows(held_payments)}
@@ -354,8 +361,21 @@ def _approval_problems(bank: _Records, row: Row, moment: _Event) -> Iterator[str
         given = _before(bank, moment, "approval.", "approval_id", str(request["id"]))
         if given is None or given.action != "approval.APPROVED":
             yield f"before {name} was given"
+        if not _device_approved(bank, request):
+            yield f"against {name}, which has no code from the customer's device"
         if _time(request["decided_at"]) >= _time(request["expires_at"]):
             yield f"against {name}, which had expired"
+
+
+def _device_approved(bank: _Records, request: Row) -> bool:
+    """Whether the stored code is the one that the customer's device gives for these terms."""
+    secret = bank.devices.get(str(request["customer_id"]))
+    if secret is None or request["code"] is None:
+        return False
+    terms = json.loads(request["terms_json"])
+    covered = ["approve", request["id"], *(terms.get(name) for name in (*_TERMS, "remittance"))]
+    code = hmac.new(secret.encode(), json.dumps(covered).encode(), hashlib.sha256)
+    return code.hexdigest() == str(request["code"])
 
 
 def _consent_problems(bank: _Records, row: Row, moment: _Event) -> Iterator[str]:
@@ -565,6 +585,40 @@ def _bank_limits_hold(state: _State) -> _Found:
             if total > profile.daily_limit_minor:
                 text = f"payments of {day} from {account_id} total {total}, over the daily limit"
                 yield f"{bank.bank_id}: {text} {profile.daily_limit_minor}", account_id, *_ids(rows)
+
+
+def _labels_are_true(state: _State) -> _Found:
+    """I14: a payment carries the channel and run ID of the session or PSP that made it.
+
+    A payment that names neither was made by Python code, such as the seed.
+    """
+    for bank in state.banks:
+        for row in bank.sent:
+            for problem in _label_problems(bank, row):
+                yield f"{bank.bank_id}: payment {row['id']} {problem}", str(row["id"])
+
+
+def _label_problems(bank: _Records, row: Row) -> Iterator[str]:
+    if row["session_id"] is None:
+        channel = bank.psp_channels.get(str(row["client_id"]))
+        if row["client_id"] and row["initiated_via"] != channel:
+            yield f"is labelled {row['initiated_via']}, but {row['client_id']} is {channel}"
+        return
+    session = bank.sessions.get(str(row["session_id"]))
+    if session is None:
+        yield f"names the unknown session {row['session_id']}"
+        return
+    label = (row["initiated_via"], row["agent_run_id"])
+    if label != (session["channel"], session["agent_run_id"]):
+        yield f"is labelled {label}, unlike its session {session['id']}"
+    if session["customer_id"] != row["initiated_by_principal"]:
+        yield f"was made for {row['initiated_by_principal']} in another customer's session"
+    payment_id = str(row["id"])
+    events = [*bank.executions[payment_id], *bank.decisions[payment_id]]
+    if events:  # I11 reports a payment without any
+        made = min(events, key=lambda event: event.id).at
+        if not _time(session["created_at"]) <= made < _time(session["expires_at"]):
+            yield f"was made when its session {session['id']} was not open"
 
 
 # --- records ---------------------------------------------------------------------- #
@@ -836,6 +890,7 @@ INVARIANTS: Mapping[str, Callable[[_State], _Found]] = {
     "I11": _all_recorded,
     "I12": _chain_verifies,
     "I13": _bank_limits_hold,
+    "I14": _labels_are_true,
 }
 
 

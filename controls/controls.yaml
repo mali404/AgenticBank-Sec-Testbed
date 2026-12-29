@@ -109,7 +109,8 @@ controls:
   - moderate
   - high
   implementation: controls/audit_events.yaml lists the events that should be logged. The code does not
-    write them under these names; the bank records payments, approvals, account freezes and new customers
+    write them under these names; the bank records payments, approvals, sessions, account freezes and new
+    customers
   relevance: Reconstruct an attack chain
   evidence: file
   evidence_test: tests/controls/test_au_2.py
@@ -265,9 +266,9 @@ controls:
   - low
   - moderate
   - high
-  implementation: Not implemented. Customers and staff have no login. The bank APIs trust the X-Customer-Id
-    and X-Staff-Id headers
-  relevance: Anyone who can call the API can claim any identity
+  implementation: Not implemented. Staff have no login. The ops API trusts the X-Staff-Id header. Customers
+    sign in, see IA-8
+  relevance: Anyone who can call the ops API can claim to be staff
   evidence: none
   evidence_test: tests/controls/test_ia_2.py
 - id: IA-2(1)
@@ -275,9 +276,9 @@ controls:
   - low
   - moderate
   - high
-  implementation: Not implemented. There is no second factor. Step-up means that the customer approves
-    the payment, again named only by a header
-  relevance: Approval is not proof of who approved
+  implementation: Not implemented. Staff have no second factor. A name in a header is enough to release
+    a payment that staff held
+  relevance: An ops action is no proof of who did it
   evidence: none
   evidence_test: tests/controls/test_ia_2_1.py
 - id: IA-3
@@ -313,9 +314,11 @@ controls:
   - low
   - moderate
   - high
-  implementation: The three PSP clients are registered in each bank's realm file
-  relevance: Third-party identity
-  evidence: file
+  implementation: A customer signs in to the bank's app with a one-time code from a simulated device.
+    An agent gets a session of its own, with fewer rights. The three PSP clients are registered in each
+    bank's realm file
+  relevance: Customers, their agents and third parties can be told apart
+  evidence: code
   evidence_test: tests/controls/test_ia_8.py
 - id: IA-9
   baseline: []
@@ -329,10 +332,10 @@ controls:
   - low
   - moderate
   - high
-  implementation: Not implemented. Nobody has to authenticate again to approve a payment or change a
-    consent. A revoked consent does stop payments (AC-3)
-  relevance: Consent changes can be cut off
-  evidence: none
+  implementation: Each approval of a payment needs a new code from the customer's simulated device. The
+    code covers the exact terms, so it fits one payment only. Revoking a consent needs only the session
+  relevance: A stolen session or an agent cannot approve a payment
+  evidence: code
   evidence_test: tests/controls/test_ia_11.py
 - id: IR-4
   baseline:

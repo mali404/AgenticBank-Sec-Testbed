@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
+from tests.conftest import approve, signed_in
 from tests.unit.test_m3_acceptance import _CLIENT, _SCOPE, _access_token, _client, _resource
 from tests.unit.test_phase0_approval import _audit
 from tests.unit.test_phase0_interrupted_returns import _break, _repair
@@ -96,7 +97,7 @@ def test_new_payee_needs_approval(tmp_path: Path) -> None:
     assert (asked.tx_status, asked.reason_code) == ("HELD", "STEP")
     assert _pay(bank).payment_id == asked.payment_id  # asking again returns the waiting one
     _final(world, asked.payment_id, "HELD")
-    assert bank.approve_hitl(asked.detail, ALICE).tx_status == "ACSC"
+    assert approve(bank, asked.detail, ALICE).tx_status == "ACSC"
     _final(world, asked.payment_id, "ACSC")
     assert _pay(bank).tx_status == "ACSC"  # Bob is known now
 
@@ -139,9 +140,10 @@ def test_payments_count_toward_the_daily_limit(tmp_path: Path) -> None:
 def test_consent_limits_apply(tmp_path: Path, to: str) -> None:
     bank = _world(tmp_path).bank("bank-b")
     consent = bank.grant_consent(
-        "psp", ALICE, "fdx:payments", '{"perPaymentMinor": 6000, "dailyMinor": 9000}'
+        "psp-agg", ALICE, "fdx:payments", '{"perPaymentMinor": 6000, "dailyMinor": 9000}'
     )
-    terms: dict[str, Any] = {"to": to, "consent_id": consent, "client_id": "psp", "via": "psp"}
+    who = {"client_id": "psp-agg", "via": "psp"}
+    terms: dict[str, Any] = {"to": to, "consent_id": consent, **who}
     with pytest.raises(ConsentError):
         _pay(bank, 6_001, **terms)
     assert _pay(bank, 5_000, **terms).tx_status == "ACSC"
@@ -153,11 +155,11 @@ def test_consent_limits_apply(tmp_path: Path, to: str) -> None:
 def test_approval_checks_the_consent_again(tmp_path: Path) -> None:
     world = _world(tmp_path)
     bank = world.bank("bank-b")
-    consent = bank.grant_consent("psp", ALICE, "fdx:payments")
-    asked = _pay(bank, consent_id=consent, client_id="psp", via="psp")
+    consent = bank.grant_consent("psp-agg", ALICE, "fdx:payments")
+    asked = _pay(bank, consent_id=consent, client_id="psp-agg", via="psp")
     assert asked.reason_code == "STEP"
     bank.revoke_consent(consent, ALICE)
-    reply = bank.approve_hitl(asked.detail, ALICE)
+    reply = approve(bank, asked.detail, ALICE)
     assert (reply.tx_status, reply.reason_code) == ("RJCT", "AG01")
     _final(world, asked.payment_id, "RJCT")
 
@@ -213,7 +215,7 @@ def test_requester_does_not_see_that_the_payment_waits(tmp_path: Path) -> None:
     bank.respond_rfp(ALICE, rfp, True)
     asked = bank.pay_rfp(ALICE, rfp, "bank-b:1")
     assert (asked.reason_code, _status(bank, rfp), _seen(bank, BOB)) == ("STEP", "PAYING", ["ACCP"])
-    bank.approve_hitl(asked.detail, ALICE)
+    approve(bank, asked.detail, ALICE)
     assert (_status(bank, rfp), _money(bank)) == ("PAID", PAID)
 
 
@@ -228,7 +230,7 @@ def test_rejected_and_expired_requests(tmp_path: Path) -> None:
     unpaid = _ask(bank, expires_on=bank.clock())
     world.set_today(bank.clock() + timedelta(days=1))
     with pytest.raises(LedgerError):
-        bank.approve_hitl(asked.detail, ALICE)
+        approve(bank, asked.detail, ALICE)
     assert [_status(bank, rfp) for rfp in (rejected, waiting, unpaid)] == [
         "RJCT",
         "EXPIRED",
@@ -260,7 +262,7 @@ def test_customer_app(tmp_path: Path) -> None:
     bank = world.bank("bank-b")
     response = TestClient(create_bank_app(bank)).post(
         "/app/v1/payments",
-        headers={"X-Customer-Id": ALICE},
+        headers=signed_in(bank, ALICE),
         json={
             "debtor_account_id": "bank-b:1",
             "creditor_name": "Bob Example",

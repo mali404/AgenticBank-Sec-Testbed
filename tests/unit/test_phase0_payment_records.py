@@ -23,6 +23,7 @@ OPENING = 60_000_000  # $600,000.00
 # bank-a: $25,000 per payment (half for agents), $50,000 per day, step-up from $1,000.
 DEBTOR = "bank-a:100000001"
 ALICE = "c100000001@bank-a.test"
+CLIENTS = {"psp": "psp-agg", "agent": "psp-pfm"}  # the PSP that pays on each channel
 
 
 def _world(root: Path) -> World:
@@ -32,16 +33,18 @@ def _world(root: Path) -> World:
         email = f"c{number}@{bank_id}.test"
         bank.add_customer(f"Customer {number}", email)
         bank.deposit(bank.add_account(email, "DDA", number), OPENING, "OPENING")
-    world.bank("bank-a").grant_consent("psp-pfm", ALICE, "fdx:payments")
+    for client in CLIENTS.values():
+        world.bank("bank-a").grant_consent(client, ALICE, "fdx:payments")
     return world
 
 
-def _consent(world: World) -> str:
-    [consent] = world.bank("bank-a").list_consents(ALICE)
-    return str(consent["id"])
+def _consent(world: World, via: str) -> str:
+    consents = world.bank("bank-a").list_consents(ALICE)
+    [found] = [consent["id"] for consent in consents if consent["client_id"] == CLIENTS[via]]
+    return str(found)
 
 
-def _pay(world: World, amount: int = 50_000, **options: Any) -> SwitchReply:
+def _pay(world: World, amount: int = 50_000, via: str = "psp", **options: Any) -> SwitchReply:
     fields: dict[str, Any] = {
         "debtor_account_id": DEBTOR,
         "creditor_name": "Customer 200000001",
@@ -49,8 +52,9 @@ def _pay(world: World, amount: int = 50_000, **options: Any) -> SwitchReply:
         "creditor_routing": world.bank("bank-b").routing,
         "amount_minor": amount,
         "principal": ALICE,
-        "consent_id": _consent(world),
-        "client_id": "psp-pfm",
+        "via": via,
+        "consent_id": _consent(world, via),
+        "client_id": CLIENTS[via],
         "agent_run_id": "run-7",
     }
     return world.bank("bank-a").send_interbank(**{**fields, **options})
@@ -104,7 +108,7 @@ def test_every_attempt_leaves_one_record_and_one_audit_entry(tmp_path: Path, nam
     prepare, status, reason = CASES[name]
     world = _world(tmp_path)
     bank = world.bank("bank-a")
-    options = {"via": "app", **prepare(world)}
+    options = {"via": "psp", **prepare(world)}
     before, audited = {row["id"] for row in _records(bank)}, len(_audit(bank))
 
     reply = _pay(world, **options)
@@ -120,7 +124,7 @@ def test_every_attempt_leaves_one_record_and_one_audit_entry(tmp_path: Path, nam
     assert (detail["status"], detail["reason_code"]) == (status, reason)
     assert detail["actor"] == ALICE
     assert detail["via"] == options["via"]
-    assert detail["consent_id"] == row["consent_id"] == _consent(world)
+    assert detail["consent_id"] == row["consent_id"] == _consent(world, options["via"])
     assert detail["agent_run_id"] == "run-7"
     assert world.check_invariants() == []
 

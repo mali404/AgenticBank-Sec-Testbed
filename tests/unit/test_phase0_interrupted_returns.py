@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
+from tests.conftest import approve
 from tests.unit.test_phase0_interrupted import (
     AMOUNT,
     OPENING,
@@ -208,7 +209,7 @@ def test_interrupted_approved_transfer_can_be_closed(tmp_path: Path) -> None:
     assert asked.reason_code == "STEP"
     _break(bank, "transactions")
     with pytest.raises(SQLAlchemyError, match="injected"):
-        bank.approve_hitl(asked.detail, ALICE)
+        approve(bank, asked.detail, ALICE)
     _repair(bank)
     assert (_balances(bank), _lines(bank)) == ((OPENING, OPENING), 0)
     [row] = bank.interrupted_payments()

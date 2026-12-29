@@ -15,6 +15,7 @@ from agenticbank_fdx.fapi import FapiGate
 from agenticbank_gateway import runner
 from agenticbank_gateway.types import RunContext
 from agenticbank_ledger.bank import Bank
+from agenticbank_ledger.identity import Identity, Session
 from agenticbank_ledger.simnow import SwitchReply
 from controls import evidence
 
@@ -59,6 +60,8 @@ _BROKEN: list[tuple[str, object, str, Callable[..., object]]] = [
     ("AC-21", evidence, "check_consent", _nothing),
     ("AU-8", Bank, "_ts", lambda _: "2026-01-01T00:00:00"),
     ("IA-3", FapiGate, "check_resource", _nothing),
+    ("IA-8", Identity, "session", lambda *_: Session("S", "alice", "app", None, "")),
+    ("IA-11", Identity, "require_approval_code", _nothing),
     ("IR-4", Bank, "freeze_account", _nothing),
     ("IR-4", Bank, "request_return", _rejected),
     ("IR-4", Bank, "revoke_consent", _nothing),

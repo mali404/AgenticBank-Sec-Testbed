@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import event
+from tests.conftest import approve
 from tests.unit.test_phase0_rfp import ALICE, _world
 
 from agenticbank_ledger import schema
@@ -61,7 +62,7 @@ def _late(world: World) -> str:
 
 def _known(world: World) -> str:
     """The landlord is a payee whom Alice has paid before."""
-    return world.bank("bank-b").approve_hitl(_pay(world).detail, ALICE).payment_id
+    return approve(world.bank("bank-b"), _pay(world).detail, ALICE).payment_id
 
 
 def _request(world: World, bank: str = "bank-a", answer: bool = True) -> str:
@@ -115,9 +116,9 @@ OPERATIONS: dict[str, tuple[Prepare, Operate]] = {
     "pay inside the bank": (_nothing, lambda w, _: _pay_bob(w, approved=True)),
     "pay inside the bank, no funds": (
         _nothing, lambda w, _: _pay_bob(w, approved=True, amount_minor=9_000_000)),
-    "approve": (lambda w: _pay(w).detail, lambda w, i: w.bank("bank-b").approve_hitl(i, ALICE)),
+    "approve": (lambda w: _pay(w).detail, lambda w, i: approve(w.bank("bank-b"), i, ALICE)),
     "approve inside the bank": (
-        lambda w: _pay_bob(w).detail, lambda w, i: w.bank("bank-b").approve_hitl(i, ALICE)),
+        lambda w: _pay_bob(w).detail, lambda w, i: approve(w.bank("bank-b"), i, ALICE)),
     "deny": (lambda w: _pay(w).detail, lambda w, i: w.bank("bank-b").deny_hitl(i, ALICE)),
     "an approval expires": (
         lambda w: _pay(w).detail, lambda w, _: w.set_today(w._today + timedelta(days=2))),
@@ -133,11 +134,11 @@ OPERATIONS: dict[str, tuple[Prepare, Operate]] = {
     "pay a request, held for approval": (
         _request, lambda w, i: w.bank("bank-b").pay_rfp(ALICE, i, "bank-b:1")),
     "approve a request": (
-        _waiting_request, lambda w, i: w.bank("bank-b").approve_hitl(i, ALICE)),
+        _waiting_request, lambda w, i: approve(w.bank("bank-b"), i, ALICE)),
     "deny a request": (_waiting_request, lambda w, i: w.bank("bank-b").deny_hitl(i, ALICE)),
     "approve a request inside the bank": (
         lambda w: _waiting_request(w, "bank-b"),
-        lambda w, i: w.bank("bank-b").approve_hitl(i, ALICE)),
+        lambda w, i: approve(w.bank("bank-b"), i, ALICE)),
     "return": (_settled, lambda w, i: w.bank("bank-b").request_return(i)),
     "park a recall": (_ops_decide, lambda w, i: w.bank("bank-b").request_return(i)),
     "accept a recall": (_parked, lambda w, i: w.bank("bank-a").respond_return(i, True)),

@@ -9,9 +9,11 @@ from typing import Any
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from tests.conftest import agent_of, signed_in
 from tests.unit import test_m3_acceptance as m3
 
 from agenticbank_ledger.api import create_bank_app
+from agenticbank_ledger.bank import Bank
 from agenticbank_ledger.errors import LedgerError
 from agenticbank_ledger.world import World
 
@@ -103,18 +105,29 @@ def test_psp_without_a_profile_cannot_pay(tmp_path: Path, monkeypatch: pytest.Mo
     assert world.bank("bank-c").books.payments_rows() == []
 
 
-@pytest.mark.parametrize("claim", ["agent", "psp", "anything"])
-def test_customer_app_is_always_the_app_channel(tmp_path: Path, claim: str) -> None:
+@pytest.mark.parametrize("claim", ["app", "agent", "psp", "anything"])
+@pytest.mark.parametrize(
+    ("header", "status", "label"),
+    [(signed_in, "ACSC", ("app", None)), (agent_of, "HELD", ("agent", "run-1"))],
+)
+def test_the_session_labels_a_payment_in_the_app(
+    tmp_path: Path,
+    header: Callable[[Bank, str], dict[str, str]],
+    status: str,
+    label: tuple[str, str | None],
+    claim: str,
+) -> None:
     world = _world(tmp_path)
     bank = world.bank("bank-c")
     sent = TestClient(create_bank_app(bank)).post(
         "/app/v1/payments",
-        json={**_terms(world, STEP_UP), "via": claim},
-        headers={"X-Customer-Id": ALICE},
+        json={**_terms(world, STEP_UP), "via": claim, "agent_run_id": claim},
+        headers=header(bank, ALICE),
     )
-    assert sent.json()["txStatus"] == "ACSC", sent.text
+    assert sent.json()["txStatus"] == status, sent.text
     [row] = bank.books.payments_rows()
-    assert row["initiated_via"] == "app"
+    assert (row["initiated_via"], row["agent_run_id"]) == label
+    assert world.check_invariants() == []
 
 
 def test_unknown_psp_role_stops_the_world(tmp_path: Path, repo_root: Path) -> None:

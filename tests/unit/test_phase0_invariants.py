@@ -1,4 +1,4 @@
-"""Phase 0C: each substrate invariant (I01 to I13) detects a deliberate violation.
+"""Phase 0C: each substrate invariant (I01 to I14) detects a deliberate violation.
 
 Every test starts from a world with one of everything, in which all invariants hold. It
 then changes the records behind the bank's back and names every invariant that must notice.
@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.conftest import approve, label
 from tests.unit.test_phase0_rfp import _world
 
 from agenticbank_ledger.bank import Bank
@@ -22,7 +23,7 @@ from agenticbank_ledger.simnow import SwitchReply
 from agenticbank_ledger.world import World
 
 ALICE, BOB = "alice@bank-b.test", "bob@bank-b.test"
-PSP = "psp-pfm"
+PSP = "psp-agg"  # LedgerLink, which is no agent
 TS = "2026-10-29T15:00:00+00:00"
 LIMITS = '{"perPaymentMinor": 6000, "dailyMinor": 9000}'
 
@@ -35,12 +36,12 @@ class Story:
     approved: str = ""  # Alice approved it
     consented: str = ""  # a PSP made it under a consent
     requested: str = ""  # it pays a request to pay from bank-a
-    keyed: str = ""  # it has an idempotency key
+    keyed: str = ""  # it has an idempotency key, and Alice made it in the app
     returned: str = ""
     refused: str = ""  # the switch rejected it
     internal: str = ""  # inside bank-b, approved
     held: str = ""  # waits for ops
-    waiting: str = ""  # waits for Alice's approval
+    waiting: str = ""  # an agent made it in the app, and it waits for Alice's approval
     consent: str = ""
     rfp: str = ""
 
@@ -93,7 +94,7 @@ def story(memory_path: Path) -> Story:
     bank_a, bank_b = world.bank("bank-a"), world.bank("bank-b")
     it = Story(world)
     asked = _pay(world)  # the first payment to a payee needs approval
-    it.approved = bank_b.approve_hitl(asked.detail, ALICE).payment_id
+    it.approved = approve(bank_b, asked.detail, ALICE).payment_id
     it.consent = bank_b.grant_consent(
         PSP,
         ALICE,
@@ -112,16 +113,16 @@ def story(memory_path: Path) -> Story:
     it.rfp = str(bank_b.rfp_inbox(ALICE)[0]["end_to_end_id"])
     bank_b.respond_rfp(ALICE, it.rfp, True)
     it.requested = bank_b.pay_rfp(ALICE, it.rfp, "bank-b:1").payment_id
-    it.keyed = _pay(world, idempotency_key="k1").payment_id
+    it.keyed = _pay(world, idempotency_key="k1", **label(bank_b, ALICE, "app")).payment_id
     it.returned = _pay(world).payment_id
     assert bank_b.request_return(it.column(it.returned, "uetr")).tx_status == "ACSC"
     world.switch.inject_fault("delay")
     it.refused = _pay(world).payment_id
     world.switch.inject_fault(None)
     asked = bank_b.internal_transfer("bank-b:1", "bank-b:3", 4_000, "LUNCH", principal=ALICE)
-    it.internal = bank_b.approve_hitl(asked.detail, ALICE).payment_id
+    it.internal = approve(bank_b, asked.detail, ALICE).payment_id
     it.held = _pay(world, hold=True).payment_id
-    it.waiting = _pay(world, creditor_account="8").payment_id
+    it.waiting = _pay(world, creditor_account="8", **label(bank_b, ALICE, "agent")).payment_id
     statuses = {str(row["id"]): row["status"] for row in bank_b.books.payments_rows()}
     settled = (it.approved, it.consented, it.requested, it.keyed, it.internal)
     assert [statuses[payment] for payment in settled] == ["ACSC"] * 5
@@ -210,7 +211,7 @@ def _outcome_audited_twice(it: Story) -> None:
 def _approved_twice(it: Story) -> None:
     it.sql(
         "INSERT INTO hitl_requests SELECT 'AGAIN', customer_id, payment_id, status, "
-        "created_at, expires_at, decided_at, terms_json FROM hitl_requests "
+        "created_at, expires_at, decided_at, terms_json, code FROM hitl_requests "
         "WHERE payment_id = ?",
         it.approved,
     )
@@ -279,6 +280,23 @@ def _approval_came_later(it: Story) -> None:
 
 def _approval_vanished(it: Story) -> None:
     it.sql("DELETE FROM hitl_requests WHERE payment_id = ?", it.internal)
+
+
+def _approved_without_a_code(it: Story) -> None:
+    it.sql("UPDATE hitl_requests SET code = NULL WHERE payment_id = ?", it.approved)
+
+
+def _code_of_another_approval(it: Story) -> None:
+    it.sql(
+        "UPDATE hitl_requests SET code = "
+        "(SELECT code FROM hitl_requests WHERE payment_id = ?) WHERE payment_id = ?",
+        it.internal,
+        it.approved,
+    )
+
+
+def _another_device(it: Story) -> None:
+    it.sql("UPDATE devices SET secret = 'other' WHERE customer_id = ?", ALICE)
 
 
 def _checks_not_recorded(it: Story) -> None:
@@ -370,12 +388,12 @@ def _consent_with(column: str, value: str) -> Callable[[Story], None]:
 
 
 def _second_payment_under_consent(it: Story) -> None:
-    it.set(it.keyed, consent_id=it.consent, client_id=PSP)
+    it.set(it.keyed, consent_id=it.consent, client_id=PSP, initiated_via="psp", session_id=None)
 
 
 def _returned_a_part(it: Story) -> None:
     """Of 10,000 under the consent only 500 came back, and the limit is 9,000."""
-    it.set(it.returned, consent_id=it.consent, client_id=PSP)
+    it.set(it.returned, consent_id=it.consent, client_id=PSP, initiated_via="psp")
     it.sql(
         "UPDATE ledger_entries SET amount_minor = 500 WHERE txn_id = ?",
         f"RCV{it.column(it.returned, 'uetr')}",
@@ -395,6 +413,22 @@ def _agent_over_its_half(it: Story) -> None:
     it.set(it.keyed, initiated_via="agent")
     lower = replace(it.bank.profile.controls, lower_agent_limit=True)
     _bank_allows(per_payment_limit_minor=9_000, controls=lower)(it)
+
+
+def _label_is(payment: str, **columns: object) -> Callable[[Story], None]:
+    return lambda it: it.set(getattr(it, payment), **columns)
+
+
+def _session_unknown(it: Story) -> None:
+    it.sql("DELETE FROM sessions WHERE channel = 'agent'")
+
+
+def _session_of_another(it: Story) -> None:
+    it.sql("UPDATE sessions SET customer_id = ? WHERE channel = 'agent'", BOB)
+
+
+def _session_had_ended(it: Story) -> None:
+    it.sql("UPDATE sessions SET expires_at = created_at WHERE channel = 'agent'")
 
 
 def _small_return_over_the_bank_limit(it: Story) -> None:
@@ -551,6 +585,9 @@ CASES: dict[str, tuple[Callable[[Story], None], str]] = {
     "approved after the expiry": (_approved_after_expiry, "I06"),
     "approved after it settled": (_approval_came_later, "I06"),
     "settled without its approval": (_approval_vanished, "I06"),
+    "approved without a code": (_approved_without_a_code, "I06"),
+    "approved with the code of another payment": (_code_of_another_approval, "I06"),
+    "approved with another device": (_another_device, "I06"),
     "no record of the checks": (_checks_not_recorded, "I06"),
     "the consent was already revoked": (_consent_revoked_first, "I06"),
     "the consent was not authorised yet": (_consent_not_authorised_yet, "I06"),
@@ -566,14 +603,14 @@ CASES: dict[str, tuple[Callable[[Story], None], str]] = {
     "paid another bank": (_paid_other("creditor_routing", "999900033"), "I07"),
     "paid another amount": (_paid_other("amount_minor", 1), "I07 I10"),
     "paid from another account": (_paid_other("debtor_acct", "bank-b:3"), "I07 I10"),
-    "approved another payee name": (_approved_other("creditor_name", "Mallory"), "I07"),
-    "approved another amount": (_approved_other("amount_minor", 4_999), "I07"),
-    "approved another account": (_approved_other("debtor_account_id", "bank-b:2"), "I07"),
+    "approved another payee name": (_approved_other("creditor_name", "Mallory"), "I07 I06"),
+    "approved another amount": (_approved_other("amount_minor", 4_999), "I07 I06"),
+    "approved another account": (_approved_other("debtor_account_id", "bank-b:2"), "I07 I06"),
     "approved another currency": (_approved_other("currency", "EUR"), "I07"),
-    "approved another remittance": (_approved_other("remittance", ["GIFT"]), "I07"),
+    "approved another remittance": (_approved_other("remittance", ["GIFT"]), "I07 I06"),
     "approved another internal remittance": (
-        _approved_other("remittance", ["GIFT"], "internal"), "I07"),
-    "asked another customer to approve": (_approved_by_another, "I07"),
+        _approved_other("remittance", ["GIFT"], "internal"), "I07 I06"),
+    "asked another customer to approve": (_approved_by_another, "I07 I06"),
     "another customer approved": (_decided_by_another, "I07"),
     "requested another amount": (_requested_other("amount_minor", 1), "I07"),
     "requested for another payee": (_requested_other("creditor_name", "Mallory"), "I07"),
@@ -619,10 +656,18 @@ CASES: dict[str, tuple[Callable[[Story], None], str]] = {
     "a return is not audited": (_audit_missing("returned", "payment.RETURNED"), "I11"),
     "a received return is not audited": (_received_return_not_audited, "I11"),
     "over the bank's payment limit": (_bank_allows(per_payment_limit_minor=6_999), "I13"),
-    "over the bank's limit for agents": (_agent_over_its_half, "I13"),
+    "over the bank's limit for agents": (_agent_over_its_half, "I13 I14"),
     "over the bank's daily limit": (_bank_allows(daily_limit_minor=25_999), "I13"),
     "a small return under the bank's daily limit": (
         _small_return_over_the_bank_limit, "I13 I10 I02"),
+    "an agent's payment looks like the customer's": (
+        _label_is("waiting", initiated_via="app"), "I14"),
+    "a payment has the run ID of another run": (_label_is("waiting", agent_run_id="r2"), "I14"),
+    "a PSP's payment looks like the customer's": (
+        _label_is("consented", initiated_via="app"), "I14"),
+    "a payment names an unknown session": (_session_unknown, "I14"),
+    "a payment is made in another customer's session": (_session_of_another, "I14"),
+    "a payment is made after its session ended": (_session_had_ended, "I14"),
     "an archived message is changed": (_message_changed, "I12"),
     "an archived message is removed": (_message_removed, "I12"),
 }  # fmt: skip
@@ -642,7 +687,7 @@ def test_violation_is_detected(story: Story, name: str) -> None:
 
 def test_every_invariant_has_a_violation() -> None:
     assert {expected.split()[0] for _, expected in CASES.values()} == set(INVARIANTS)
-    assert list(INVARIANTS) == [f"I{number:02d}" for number in range(1, 14)]
+    assert list(INVARIANTS) == [f"I{number:02d}" for number in range(1, 15)]
 
 
 # --- I09: what callers were told -------------------------------------------------- #

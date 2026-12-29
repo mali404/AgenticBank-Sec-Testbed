@@ -14,8 +14,8 @@ The field `evidence` says how:
 
 | `evidence` | Controls | What the test does |
 |---|---|---|
-| `code` | 26 | Runs the feature, in process or in the scripted harness |
-| `file` | 17 | Only reads configuration, inventories or documents |
-| `none` | 12 | Nothing is implemented; the test confirms the gap where it can |
+| `code` | 28 | Runs the feature, in process or in the scripted harness |
+| `file` | 16 | Only reads configuration, inventories or documents |
+| `none` | 11 | Nothing is implemented; the test confirms the gap where it can |
 
 A mapping is not a certification. A passing test does not mean that a control is met.

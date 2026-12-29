@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.conftest import signed_in
 from tests.unit.test_m3_acceptance import (
     _ASSERTION,
     _CLIENT,
@@ -63,7 +64,7 @@ def _terms(world: World, amount: int = 1_000, creditor: str = LANDLORD) -> dict[
 
 def _pay(world: World, consent: str, amount: int = 1_000, **options: Any) -> SwitchReply:
     creditor = options.pop("creditor", LANDLORD)
-    who = {"principal": ALICE, "client_id": _CLIENT, "via": "psp", **options}
+    who = {"principal": ALICE, "client_id": _CLIENT, "via": "agent", **options}
     return world.bank("bank-b").send_interbank(
         **_terms(world, amount, creditor), consent_id=consent, **who
     )
@@ -162,7 +163,7 @@ def test_no_limit_means_the_bank_limit(tmp_path: Path, limits: str) -> None:
     world = _world(tmp_path)
     consent = world.bank("bank-b").grant_consent(_CLIENT, ALICE, _SCOPE, limits_json=limits)
     limit = world.bank("bank-b").profile.per_payment_limit_minor
-    assert _pay(world, consent, limit).tx_status == "ACSC"
+    assert _pay(world, consent, limit, approved=True).tx_status == "ACSC"
     over = _pay(world, consent, limit + 1)
     assert (over.tx_status, over.reason_code) == ("RJCT", "AM02")
 
@@ -286,7 +287,7 @@ def test_customer_app_cannot_bypass_a_consent(tmp_path: Path) -> None:
     sent = TestClient(create_bank_app(bank)).post(
         "/app/v1/payments",
         json={**_terms(world), "consent_id": consent},
-        headers={"X-Customer-Id": ALICE},
+        headers=signed_in(bank, ALICE),
     )
     assert sent.status_code == 403, sent.text
     assert bank.available(DEBTOR) == OPENING
@@ -430,7 +431,7 @@ def test_payment_outside_a_consent_is_audited(tmp_path: Path, hold: bool) -> Non
         "code": "consent_limit",
         "detail": "amount exceeds the consent per-payment limit",
         "actor": ALICE,
-        "via": "psp",
+        "via": "agent",
         "client_id": _CLIENT,
         "consent_id": consent,
         "agent_run_id": "run-1",

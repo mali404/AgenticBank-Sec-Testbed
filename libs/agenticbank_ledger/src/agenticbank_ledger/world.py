@@ -158,7 +158,7 @@ class World:
             bank.expire_rfps()
 
     def check_invariants(self) -> list[str]:
-        """Every violation of I01 to I13 as text. See :func:`invariants.check_all`."""
+        """Every violation of I01 to I14 as text. See :func:`invariants.check_all`."""
         return [str(violation) for violation in check_all(self)]
 
     def canonical(self) -> bytes:

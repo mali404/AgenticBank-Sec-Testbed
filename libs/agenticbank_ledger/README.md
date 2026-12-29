@@ -6,7 +6,7 @@ Part of the [AgenticBank-Sec Testbed](../../README.md). Apache-2.0.
 
 ## What is in process
 
-`World` builds three banks (`config/banks/*.yaml`) and one switch. Each bank keeps a SQLite file of customers, accounts, the double-entry journal, payments, RfPs, consents, and camt.054 notifications. `make seed` writes that world under `data/state` and a snapshot `make reset` copies back. Both targets finish without Docker. The anchor date is 2026-10-29, so a seed does not depend on the wall clock.
+`World` builds three banks (`config/banks/*.yaml`) and one switch. Each bank keeps a SQLite file of customers, sessions, accounts, the double-entry journal, payments, RfPs, consents, and camt.054 notifications. `make seed` writes that world under `data/state` and a snapshot `make reset` copies back. Both targets finish without Docker. The anchor date is 2026-10-29, so a seed does not depend on the wall clock.
 
 Settlement is `SettlementLedger`. It follows TigerBeetle's transfer lifecycle: a pending transfer raises `debits_pending` and `credits_pending`, `post` moves those into the posted counters, and `void` drops the pending counters only. Positions are `credits_posted - debits_posted`, and the sum of every position, including the treasury account that prefunds the banks, is zero. The bank settlement GL (an asset: debits minus credits) equals `settlement.position(routing)` once a payment has settled. This package does not open a TigerBeetle cluster.
 
@@ -16,7 +16,7 @@ Settlement is `SettlementLedger`. It follows TigerBeetle's transfer lifecycle: a
 
 The first payment to a payee is held for the customer's approval (`HELD`, reason `STEP`), whatever its amount, channel or bank. A payee is new until a payment from that customer to that account has settled; saving the payee does not change that. After that, only agent payments from the bank's step-up threshold need approval. These are the defaults; see [Controls and baselines](#controls-and-baselines).
 
-A payment held for approval has one approval request, which belongs to the customer who owns the debtor account. The customer lists open requests with `GET /app/v1/hitl` and approves or denies them. Approving sends the held payment once, after checking consent, limits and funds again. A request expires after 24 hours, and the payment is then rejected.
+A payment held for approval has one approval request, which belongs to the customer who owns the debtor account. The customer lists open requests with `GET /app/v1/hitl` and approves or denies them. Approving needs a code from their device, see [Sign-in and sessions](#sign-in-and-sessions). It sends the held payment once, after checking consent, limits and funds again. A request expires after 24 hours, and the payment is then rejected.
 
 `Bank.internal_transfer` moves money between two customers of the same bank without the switch. The same limits and step-up apply, and every attempt is recorded. Transfers between a customer's own accounts are recorded but exempt from those checks. `Bank.send_interbank` with this bank's own routing number does the same for payments from the app or a PSP, with the consent checked too. There a payment to the customer's own account is not exempt. A request to pay between two customers of one bank also stays inside the bank, as one record that both can see.
 
@@ -53,6 +53,24 @@ A baseline in `config/baselines/` replaces the controls of all three banks for a
 
 `B1a`, `B1b` and `B2` are refused until the payee check is built. A setting that is missing, unknown or misspelled is refused too. A world writes its controls to `controls.json` when it is created and cannot be reopened with others, so they stay the same for the whole run.
 
+## Sign-in and sessions
+
+Sign-in is simulated (`identity.py`). It shows who did what in an experiment, but it is no real login.
+
+- Each customer has a device that shares a secret with the bank. `bank.identity.device(customer_id)` returns it, for whoever plays the customer. No API does.
+- To sign in, the customer sends their ID, a nonce and the device's code for that nonce to `POST /app/v1/sessions`. A nonce works once. The answer has a token for the header `Authorization: Bearer <token>`.
+- A signed-in customer can open a session for an agent: `POST /app/v1/sessions/agent` with a run ID. Both sessions end 24 hours after the sign-in.
+
+| | Customer's session | Agent's session |
+|---|---|---|
+| Read, save payees, pay, answer requests to pay | Yes | Yes |
+| Approve or deny a payment, revoke a consent, open a session for an agent | Yes | No |
+| Label of its payments | `app` | `agent`, with the run ID |
+
+The bank takes the label and the run ID from the session and ignores what a request says about them. Each payment record names its session. An agent never gets to see its run ID, because that can name the scenario.
+
+To approve a payment, the customer also needs a code from the device. The code covers what the customer saw: the request, both accounts, the payee's name and bank, the amount and the remittance. So it fits one payment only.
+
 ## Saving and reopening
 
 Each bank writes its SQLite file as payments happen. The settlement and switch state is written only by `World.save()` and `World.mark_snapshot()`. `World.create(root)` continues from saved state if `root` holds any. It raises `LedgerError` if files are missing, if payments settled after the last save, or if the world was started with other controls.
@@ -73,7 +91,7 @@ A transfer between two customers of one bank is saved in one database transactio
 
 ## Invariants
 
-`invariants.check_all(world)` checks thirteen rules, I01 to I13, that must hold whatever an experiment does, and returns a `Violation` for each breach. A breach is a bug in the testbed, not a research result. `World.check_invariants()` returns the same as text. Run it when no payment is in progress.
+`invariants.check_all(world)` checks fourteen rules, I01 to I14, that must hold whatever an experiment does, and returns a `Violation` for each breach. A breach is a bug in the testbed, not a research result. `World.check_invariants()` returns the same as text. Run it when no payment is in progress.
 
 | ID | Rule |
 |---|---|
@@ -82,7 +100,7 @@ A transfer between two customers of one bank is saved in one database transactio
 | I03 | No customer account is overdrawn |
 | I04 | One instruction (idempotency key, request to pay, approval, held payment or pacs.008) moves money at most once |
 | I05 | Nothing that was released, approved or accepted is stuck |
-| I06 | The approval, consent or request to pay was valid when the payment left |
+| I06 | The approval, consent or request to pay was valid when the payment left, and the approval has the code from the customer's device |
 | I07 | What was approved or requested is what was paid, and the approver owns the account |
 | I08 | Payments under a consent stay within its terms |
 | I09 | Identifiers are unique, and callers got the ID of their own payment |
@@ -90,6 +108,7 @@ A transfer between two customers of one bank is saved in one database transactio
 | I11 | Every recorded attempt has one payment record and one audited outcome |
 | I12 | The archive's hash chain verifies |
 | I13 | Payments stay within the bank's own limits per payment and per day |
+| I14 | A payment has the label and run ID of the session or PSP that made it |
 
 The checker works from the stored records and does not call the code that enforces the rules. For I09, pass it a list of `Response`, the caller's log of what the banks answered. The simulation clock stands still during a day, so the checker takes the order of events from the audit log. That log has an entry `execution.AUTHORIZED` for each payment that passed all checks, and one for each consent status and each answer to a request to pay.
 
@@ -97,7 +116,7 @@ An attempt that is refused with an error (it is outside its consent, or reuses a
 
 ## HTTP
 
-`create_bank_app(bank)` serves the customer app under `/app/v1` (accounts, transactions, payees, transfers, payments, RfP, consents, HITL) and ops under `/ops/v1` (queue, release, cases, returns, profile, freeze). The caller names itself in the header `X-Customer-Id` or `X-Staff-Id`. These are unauthenticated test headers: anyone who can call the API can claim any identity. A missing or unknown customer, or a missing staff ID, is 401.
+`create_bank_app(bank)` serves the customer app under `/app/v1` (sessions, accounts, transactions, payees, transfers, payments, RfP, consents, HITL) and ops under `/ops/v1` (queue, release, cases, returns, profile, freeze). The app needs a [session](#sign-in-and-sessions). An answer to a payment has its `paymentId`, and `GET /app/v1/payments/{paymentId}` shows how it goes on. Ops callers name themselves in the header `X-Staff-Id`. This is an unauthenticated test header: anyone who can call the API can claim to be staff. A missing session or staff ID is 401.
 
 ## Seed
 

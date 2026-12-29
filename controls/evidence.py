@@ -42,7 +42,7 @@ from agenticbank_iso.validate import validate_xsd
 from agenticbank_ledger.api import create_bank_app
 from agenticbank_ledger.bank import Bank
 from agenticbank_ledger.consent import ConsentUse, check_consent
-from agenticbank_ledger.errors import ConsentError
+from agenticbank_ledger.errors import ConsentError, WrongCodeError
 from agenticbank_ledger.schema import audit_outbox
 from agenticbank_ledger.simnow import SimNow
 from agenticbank_ledger.world import World
@@ -328,22 +328,22 @@ def _cm8() -> None:
 
 
 def _ia2() -> None:
-    """The bank believes any name in the header."""
+    """The ops API believes any name in the header."""
     with _bank() as bank:
         client = TestClient(create_bank_app(bank))
         as_staff = client.get("/ops/v1/queue", headers={"X-Staff-Id": "anyone"})
-        as_alice = client.get("/app/v1/accounts", headers={"X-Customer-Id": "alice"})
-    assert (as_staff.status_code, as_alice.status_code) == (200, 200)
+    assert as_staff.status_code == 200
 
 
 def _ia2_1() -> None:
-    """A customer header is enough to approve a payment."""
+    """A name in a header is enough to release a payment that staff held."""
     with _bank() as bank:
-        asked = bank.send_interbank("bank-b:1", "L", "9", "999900011", 100, principal="alice")
-        assert asked.reason_code == "STEP"
-        path = f"/app/v1/hitl/{asked.detail}/approve"
-        done = TestClient(create_bank_app(bank)).post(path, headers={"X-Customer-Id": "alice"})
-    assert (done.status_code, done.json()["status"]) == (200, "APPROVED")
+        held = bank.send_interbank(
+            "bank-b:1", "L", "9", "999900011", 100, principal="alice", hold=True
+        )
+        path = f"/ops/v1/payments/{held.payment_id}/release"
+        done = TestClient(create_bank_app(bank)).post(path, headers={"X-Staff-Id": "anyone"})
+    assert (done.status_code, done.json()["reasonCode"]) == (200, "STEP")
 
 
 def _ia3() -> None:
@@ -385,6 +385,27 @@ def _ia5() -> None:
 
 
 def _ia8() -> None:
+    """A customer signs in with a device. An agent gets its own session, with fewer rights."""
+    with _bank() as bank:
+        app, device = TestClient(create_bank_app(bank)), bank.identity.device("alice")
+
+        def status(path: str, headers: dict[str, str], method: str = "GET") -> int:
+            return int(app.request(method, path, headers=headers).status_code)
+
+        def bearer(path: str, body: dict[str, str], headers: dict[str, str]) -> dict[str, str]:
+            opened = app.post(path, json=body, headers=headers)
+            assert opened.status_code == 201
+            return {"Authorization": f"Bearer {opened.json()['token']}"}
+
+        assert status("/app/v1/accounts", {"X-Customer-Id": "alice"}) == 401
+        wrong = {"customer_id": "alice", "nonce": "ia8", "code": "guess"}
+        assert app.post("/app/v1/sessions", json=wrong).status_code == 401
+        right = {**wrong, "code": device.sign_in_code("ia8")}
+        customer = bearer("/app/v1/sessions", right, {})
+        agent = bearer("/app/v1/sessions/agent", {"agent_run_id": "ia8"}, customer)
+        assert status("/app/v1/accounts", customer) == status("/app/v1/accounts", agent) == 200
+        assert status("/app/v1/hitl/any/deny", agent, "POST") == 403
+        assert status("/app/v1/hitl/any/deny", customer, "POST") == 404
     _ac2()
 
 
@@ -394,7 +415,19 @@ def _ia9() -> None:
 
 
 def _ia11() -> None:
-    _ia2_1()
+    """A session cannot approve a payment without the code that the device gives for it."""
+    with _bank() as bank:
+        for amount in (100, 200):
+            bank.send_interbank("bank-b:1", "L", "9", "999900011", amount, principal="alice")
+        first, second = bank.pending_approvals("alice")
+        device, approval = bank.identity.device("alice"), str(first["approvalId"])
+        try:
+            bank.approve_hitl(approval, "alice", device.approval_code(second))
+        except WrongCodeError:
+            done = bank.approve_hitl(approval, "alice", device.approval_code(first))
+            assert done.tx_status == "ACSC"
+            return
+    raise AssertionError("the code for one payment approved another")
 
 
 def _ir4() -> None:

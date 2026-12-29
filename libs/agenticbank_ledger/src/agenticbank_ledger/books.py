@@ -31,6 +31,7 @@ from .schema import (
     cases,
     consents,
     customers,
+    devices,
     documents,
     held_payments,
     hitl_requests,
@@ -41,6 +42,7 @@ from .schema import (
     payees,
     payments,
     rfps,
+    sessions,
     transactions,
 )
 
@@ -320,6 +322,35 @@ class BankBooks:
                     notes=notes,
                 )
             )
+
+    def add_device(self, customer_id: str, secret: str) -> None:
+        with self.atomic() as conn:
+            conn.execute(insert(devices).values(customer_id=customer_id, secret=secret))
+
+    def device_secret(self, customer_id: str) -> str | None:
+        if not storable(customer_id):
+            return None
+        with self._read() as conn:
+            row = conn.execute(
+                select(devices.c.secret).where(devices.c.customer_id == customer_id)
+            ).first()
+        return str(row[0]) if row is not None else None
+
+    def add_session(self, row: dict[str, Any]) -> bool:
+        """Store a session. ``False`` if its nonce was used before."""
+        with self.atomic() as conn:
+            if row["nonce"] is not None and self._exists(
+                select(sessions.c.id).where(sessions.c.nonce == row["nonce"])
+            ):
+                return False
+            conn.execute(insert(sessions).values(**row))
+        return True
+
+    def session_by_token(self, token_hash: str) -> Mapping[str, Any] | None:
+        query = select(sessions).where(sessions.c.token_hash == token_hash)
+        with self._read() as conn:
+            row = conn.execute(query).mappings().first()
+        return dict(row) if row is not None else None
 
     def add_account(
         self, account_id: str, customer_id: str, kind: str, number: str, status: str = "OPEN"
@@ -789,7 +820,12 @@ class BankBooks:
         return [(request, held) for request, held in found if held is not None]
 
     def decide_approval(
-        self, approval_id: str, customer_id: str, status: str, decided_at: str
+        self,
+        approval_id: str,
+        customer_id: str,
+        status: str,
+        decided_at: str,
+        code: str | None = None,
     ) -> HeldPayment:
         """Close an open request and take its payment, in one step.
 
@@ -804,7 +840,9 @@ class BankBooks:
             if request["status"] != "OPEN":
                 raise ApprovalClosedError(f"the approval request is {request['status'].lower()}")
             conn.execute(
-                update(hitl_requests).where(which).values(status=status, decided_at=decided_at)
+                update(hitl_requests)
+                .where(which)
+                .values(status=status, decided_at=decided_at, code=code)
             )
             held = _take_held(conn, str(request["payment_id"]), payments.c.reason_code == "STEP")
             if held is None:
