@@ -554,7 +554,7 @@ def _bank_limits_hold(state: _State) -> _Found:
             moment = bank.authorized(row)
             if row["direction"] == "own" or moment is None:  # I06 reports a missing one
                 continue
-            halved = row["initiated_via"] == "agent" and profile.stricter_when_agent_initiated
+            halved = row["initiated_via"] == "agent" and profile.controls.lower_agent_limit
             limit = profile.per_payment_limit_minor // (2 if halved else 1)
             if row["amount_minor"] > limit:
                 text = f"payment {row['id']} of {row['amount_minor']} is over the limit {limit}"

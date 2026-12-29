@@ -35,6 +35,7 @@ from .consent import (
     parse_limits,
     parse_payees,
 )
+from .controls import Controls
 from .errors import (
     ApprovalClosedError,
     ConsentError,
@@ -68,10 +69,9 @@ class BankProfile:
     routing: str
     per_payment_limit_minor: int
     daily_limit_minor: int
-    name_check: bool
     step_up_threshold_minor: int
-    stricter_when_agent_initiated: bool
     fapi_variant: str
+    controls: Controls  # its own ones, or those of the world's baseline
 
 
 @dataclass(frozen=True)
@@ -524,12 +524,13 @@ class Bank:
         ``ConsentError`` is raised. After either error there is an audit entry
         ``payment.REFUSED``, but no payment record.
 
-        The first payment to a payee is held for the customer's approval (reason
-        ``STEP``). ``approved`` says that the customer has given it.
+        A payment that the bank's ``controls`` want approved, such as the first one to a
+        payee, is held for the customer (reason ``STEP``). ``approved`` says that the
+        customer has approved it.
 
-        ``via`` is the channel: ``app``, ``psp`` or ``agent``. Agents have step-up for
-        large payments and may have a lower limit, so callers derive it from who is calling
-        (``psp_channel``) and never from what a request says.
+        ``via`` is the channel: ``app``, ``psp`` or ``agent``. Some controls apply only to
+        agents, so callers derive it from who is calling (``psp_channel``) and never from
+        what a request says.
         """
         order = _PaymentOrder(
             debtor_account_id=debtor_account_id,
@@ -861,16 +862,13 @@ class Bank:
     ) -> SwitchReply | None:
         """Hold the payment until the customer approves it. ``None`` means no need.
 
-        The first payment to a payee needs approval whatever its amount and channel. After
-        that, only large agent payments do. Asking again without an idempotency key, while
-        the same payment waits, returns the waiting one. The reply's ``detail`` is the
-        approval ID.
+        Asking again without an idempotency key, while the same payment waits, returns the
+        waiting one. The reply's ``detail`` is the approval ID.
         """
         account = self.books.account(order.debtor_account_id)
         if account is None or account["customer_id"] is None:
             return None  # nobody could approve it; it is rejected later
-        large = order.amount_minor >= self.profile.step_up_threshold_minor
-        if not (order.via == "agent" and large) and not self._is_new_payee(order):
+        if not self._needs_approval(order):
             return None
         if not released and order.idempotency_key is None:
             for request, (row, remittance) in self.books.open_approvals():
@@ -1767,9 +1765,19 @@ class Bank:
 
     def _payment_limit(self, via: str) -> int:
         limit = self.profile.per_payment_limit_minor
-        if via == "agent" and self.profile.stricter_when_agent_initiated:
+        if via == "agent" and self.profile.controls.lower_agent_limit:
             return limit // 2
         return limit
+
+    def _needs_approval(self, order: _PaymentOrder) -> bool:
+        """Whether one of the bank's controls asks for the customer's approval."""
+        controls, agent = self.profile.controls, order.via == "agent"
+        large = order.amount_minor >= self.profile.step_up_threshold_minor
+        return (
+            (controls.approve_every_agent_payment and agent)
+            or (controls.approve_large_agent_payments and agent and large)
+            or (controls.approve_first_payment and self._is_new_payee(order))
+        )
 
     def _is_new_payee(self, order: _PaymentOrder) -> bool:
         """True until this customer has paid the account, from any of their accounts.

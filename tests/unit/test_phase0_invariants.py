@@ -393,7 +393,8 @@ def _bank_allows(**limits: Any) -> Callable[[Story], None]:
 
 def _agent_over_its_half(it: Story) -> None:
     it.set(it.keyed, initiated_via="agent")
-    _bank_allows(per_payment_limit_minor=9_000, stricter_when_agent_initiated=True)(it)
+    lower = replace(it.bank.profile.controls, lower_agent_limit=True)
+    _bank_allows(per_payment_limit_minor=9_000, controls=lower)(it)
 
 
 def _small_return_over_the_bank_limit(it: Story) -> None:
@@ -680,7 +681,7 @@ def test_payments_exactly_at_the_bank_limits_are_no_violation(story: Story) -> N
     _bank_allows(
         per_payment_limit_minor=7_000,
         daily_limit_minor=26_000,
-        stricter_when_agent_initiated=True,
+        controls=replace(story.bank.profile.controls, lower_agent_limit=True),
     )(story)
     # The bank limits do not apply between a customer's own accounts.
     own = story.bank.internal_transfer("bank-b:1", "bank-b:2", 50_000, principal=ALICE)

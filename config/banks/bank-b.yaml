@@ -10,9 +10,15 @@ profile:
   size: small
   posture: weak
   fapi_variant: dpop          # FAPI 2.0 with DPoP-bound tokens (SPEC §5.2)
-  name_check: false  # not enforced yet; payee-check modes are a later research feature
   step_up_threshold_minor: 500000      # $5,000.00
   per_payment_limit_minor: 10000000    # $100,000.00
   daily_limit_minor: 20000000          # $200,000.00
-  stricter_when_agent_initiated: false
   notes: "Primary victim persona alice@bank-b banks here (SPEC §16)."
+# Which controls this bank uses. A baseline in config/baselines replaces them for a whole run.
+controls:
+  approve_first_payment: true          # to each payee, whatever the amount and channel
+  approve_large_agent_payments: true   # from step_up_threshold_minor
+  approve_every_agent_payment: false
+  lower_agent_limit: false
+  payee_check: off                     # not built yet
+  payee_warning_to: customer           # no effect while payee_check is off

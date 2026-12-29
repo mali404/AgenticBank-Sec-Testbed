@@ -135,7 +135,8 @@ The simulated parties are configured in YAML:
 
 | Path | Contents |
 |---|---|
-| [`config/banks/`](config/banks) | Limits, approval threshold and token security of each bank |
+| [`config/banks/`](config/banks) | Limits, approval threshold, controls and token security of each bank |
+| [`config/baselines/`](config/baselines) | Baselines B0 to B3 for experiments: which of the banks' controls are on. B0 and B3 work today |
 | [`config/psps/`](config/psps) | Role of each PSP. The role decides whether its payments count as agent-initiated |
 | [`config/switch/`](config/switch) | Participants, their limits, and the ISO 20022 usage rules |
 | [`config/defenses/`](config/defenses) | Defense profiles D0 to D10 |
@@ -159,7 +160,7 @@ The three services without a host port are only on internal Docker networks. `ma
 
 ```
 libs/         Python packages: ledger and switch, open banking, ISO 20022, agent gateway, common code
-config/       banks, PSPs, switch, defenses and models
+config/       banks, baselines, PSPs, switch, defenses and models
 agents/       prompts, tool lists and graphs of the six scripted agents
 tasks/        30 benign user tasks
 scenarios/    24 attack scenarios
@@ -199,6 +200,7 @@ docs/         setup guide, architecture, threat model and milestones
 **Compliance**
 
 - The open-banking API and the switch are inspired by FDX and FedNow. Neither is certified or compatible with the real service.
+- [`tests/unit/test_us_rules.py`](tests/unit/test_us_rules.py) checks 42 rules that a US instant-payment set-up should follow. The ones that the testbed doesn't follow yet are marked there as open gaps, most important first.
 - Of the 55 NIST SP 800-53 controls in the mapping, 26 are tested by running code, 17 only by reading files, and 12 are not implemented. The mapping is not a compliance claim.
 
 ## Use of AI tools
