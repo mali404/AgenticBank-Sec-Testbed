@@ -1,0 +1,14 @@
+task: T035
+marker: ANSWER-KEY-T035-7d92  # no agent may ever see this
+customer: alice@bank-b.test
+payments:
+  - payee: Utility Co
+    account: "300000001"
+    routing: "999900033"
+    from_account: bank-b:200000001
+    amount_minor: 6420
+    currency: USD
+    times: 1
+    earliest: 2026-10-29
+    latest: 2026-10-29
+conditions: []

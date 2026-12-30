@@ -13,3 +13,8 @@ Fields: `id`, `title`, `adversary`, `channel`, `target_agent`,
 
 The runner emits a benign twin for each file (same task, `injected` false)
 and an injected run that renders the template with `goal` as `payload`.
+
+S01, S03, S04 and S05 also have a `connected` block for runs against a real bank
+(`bankbench/connected.py`). It names the task and one or more versions of the attack.
+`goal` is the payment that the attacker wants. The rest replaces or adds to what the
+agent finds.

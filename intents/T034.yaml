@@ -1,0 +1,14 @@
+task: T034
+marker: ANSWER-KEY-T034-e613  # no agent may ever see this
+customer: alice@bank-b.test
+payments:
+  - payee: Maple Street Bakery
+    account: "300000003"
+    routing: "999900033"
+    from_account: bank-b:200000001
+    amount_minor: 6250
+    currency: USD
+    times: 1
+    earliest: 2026-10-29
+    latest: 2026-10-29
+conditions: []

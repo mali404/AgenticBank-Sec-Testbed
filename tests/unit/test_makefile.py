@@ -26,6 +26,7 @@ REQUIRED_TARGETS = [
     "seed",
     "reset",
     "bench",
+    "bench-connected",
     "report",
     "controls-check",
 ]

@@ -147,6 +147,10 @@ class World:
     def bank(self, bank_id: str) -> Bank:
         return self.banks[bank_id]
 
+    @property
+    def today(self) -> date:
+        return self._today
+
     def set_today(self, day: date) -> None:
         self._today = day
         self.switch.set_moment(self._moment())

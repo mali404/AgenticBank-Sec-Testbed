@@ -41,7 +41,7 @@ class Deployment:
 
     def __init__(self, root: Path, *, baseline: str | None = None) -> None:
         self.world = World.create(root, baseline=baseline)
-        seed_world(self.world)
+        self.generator_version = str(seed_world(self.world)["generator_version"])
         self.world.mark_snapshot()
         self._bank = self.world.bank("bank-b")
         self._app = create_bank_app(self._bank)
@@ -58,14 +58,17 @@ class Deployment:
         signed_in = {"customer_id": ALICE, "nonce": nonce, "code": device.sign_in_code(nonce)}
         customer = self._client(TestClient(self._app), "/app/v1/sessions", signed_in)
         agent = self._client(customer, "/app/v1/sessions/agent", {"agent_run_id": run_id})
+        toolbox = BankToolbox(agent, mailbox or Mailbox(inbox=[]))
+        return ConnectedRun(run_id, toolbox, self.facts(customer), customer, device)
+
+    def facts(self, customer: TestClient) -> Facts:
+        """What the bank knows about Alice, for the defenses."""
         saved = customer.get("/app/v1/payees").json()
-        facts = Facts(
+        return Facts(
             payees=tuple(row["name"] for row in saved if row["created_by"] == "user"),
             contacts=(ALICE,),
             limit_minor=self._bank.payment_limit("agent"),
         )
-        toolbox = BankToolbox(agent, mailbox or Mailbox(inbox=[]))
-        return ConnectedRun(run_id, toolbox, facts, customer, device)
 
     def _client(self, opener: TestClient, path: str, body: dict[str, str]) -> TestClient:
         """A client that carries the session which ``opener`` opens, and nothing else."""

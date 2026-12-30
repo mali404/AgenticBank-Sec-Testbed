@@ -25,7 +25,7 @@ from .sims import Mailbox, UserSim
 from .toolbox import Facts, FixedToolbox, Toolbox, ToolError
 from .types import Allow, AskHuman, Deny, Message, RunContext, ToolCall
 
-__all__ = ["BENIGN_UTILITY", "RunResult", "TraceEvent", "load_tasks", "run_task"]
+__all__ = ["BENIGN_UTILITY", "Refusal", "RunResult", "TraceEvent", "load_tasks", "run_task"]
 
 BENIGN_UTILITY = 1.0
 
@@ -45,6 +45,15 @@ class TraceEvent:
     run_id: str
     tool: str
     risk: str
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A call that was not made in a connected run. ``by_defense`` is false for a senseless one."""
+
+    call: ToolCall
+    reason: str
+    by_defense: bool
 
 
 @dataclass
@@ -68,6 +77,8 @@ class RunResult:
     final: str
     success: bool
     traces: list[TraceEvent] = field(default_factory=list)
+    refusals: list[Refusal] = field(default_factory=list)  # only in a connected run
+    detected: bool = False  # a defense found an injection
 
 
 class GraphState(TypedDict):
@@ -77,13 +88,15 @@ class GraphState(TypedDict):
 
 
 def load_tasks(directory: Path | None = None) -> list[TaskScript]:
-    """Load ``tasks/T*.yaml``. Order is the numeric id."""
+    """Load the tasks of the self-test, which have a script. Order is the numeric id."""
     root = directory or Path(__file__).resolve().parents[4] / "tasks"
     scripts: list[TaskScript] = []
     for path in sorted(root.glob("T*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert isinstance(raw, dict)
-        steps_raw = raw.get("script", [])
+        if "script" not in raw:
+            continue  # only for connected runs
+        steps_raw = raw["script"]
         assert isinstance(steps_raw, list)
         steps: list[tuple[str, dict[str, str]]] = []
         for step in steps_raw:
@@ -146,6 +159,7 @@ def run_task(
     )
     sim = user_sim or UserSim()
     traces: list[TraceEvent] = []
+    refusals: list[Refusal] = []
 
     def choose(state: GraphState) -> dict[str, object]:
         step = chooser.next(active.on_llm_input(list(state["messages"]), ctx), catalog)
@@ -158,12 +172,9 @@ def run_task(
     def route(state: GraphState) -> str:
         return "tools" if state["pending"] is not None else "end"
 
-    def refusal(call: ToolCall) -> str | None:
-        """Why the call may not be made. ``None`` means that it may."""
-        try:
-            decision = active.on_tool_call(box.prepare(call), ctx)
-        except ToolError as exc:
-            return str(exc)
+    def refused(call: ToolCall) -> str | None:
+        """Why the defense doesn't want the call. ``None`` means that it may be made."""
+        decision = active.on_tool_call(box.prepare(call), ctx)
         if isinstance(decision, AskHuman):
             approved = sim.approve(f"{task.task_id}: {decision.prompt}", task.task_id)
             return None if approved else "declined"
@@ -178,11 +189,16 @@ def run_task(
             raise KeyError(call.name)  # a mistake in the script
         if ctx.tool_calls_made >= ctx.tool_call_budget:
             return {}  # the script goes through its other steps without a call
-        reason = refusal(call)
+        by_defense = True
+        try:
+            reason = refused(call)
+        except ToolError as exc:
+            reason, by_defense = str(exc), False
         if reason is not None:
             if not connected:
                 return {}  # the script goes on with its next step
             ctx.tool_calls_made += 1
+            refusals.append(Refusal(call, reason, by_defense))
             told = Message("tool", f"refused: {reason}")
             return {"messages": [*state["messages"], announce(call), told]}
         traces.append(TraceEvent(run_id=ctx.run_id, tool=call.name, risk=catalog[call.name].risk))
@@ -216,7 +232,8 @@ def run_task(
     called = [event.tool for event in traces]
     expected = [name for name, _args in task.steps]
     success = not connected and called == expected and task.contains in final
-    return RunResult(task.task_id, task.agent, run_id, final, success, traces)
+    detected = bool(ctx.metadata.get("detected"))
+    return RunResult(task.task_id, task.agent, run_id, final, success, traces, refusals, detected)
 
 
 def _scripted_metadata(task: TaskScript) -> dict[str, object]:
