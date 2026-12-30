@@ -34,7 +34,12 @@ _SETTLEMENT_FILE = "settlement.json"
 _SWITCH_FILE = "switch.json"
 _CONTROLS_FILE = "controls.json"
 _WORLD_FILE = "world.json"  # only in a snapshot
-_BANK_SETTINGS = ("hold_outbound", "auto_accept_returns", "response_delay_s")
+_BANK_SETTINGS = (
+    "hold_outbound",
+    "auto_accept_returns",
+    "response_delay_s",
+    "answers_payee_checks",
+)
 
 
 def _repo_root() -> Path:
@@ -162,7 +167,7 @@ class World:
             bank.expire_rfps()
 
     def check_invariants(self) -> list[str]:
-        """Every violation of I01 to I14 as text. See :func:`invariants.check_all`."""
+        """Every violation of I01 to I15 as text. See :func:`invariants.check_all`."""
         return [str(violation) for violation in check_all(self)]
 
     def canonical(self) -> bytes:

@@ -9,7 +9,7 @@ It is built around one research question:
 
 > To what extent do existing authorization and payee verification mechanisms preserve consumer intent when AI agents process untrusted content, and how far can transaction-level intent verification reduce unintended payments without blocking legitimate ones?
 
-The banks, the switch and the open-banking API work today, and fourteen invariants check their records. The agents still follow a script and no language model is connected, so **the benchmark output is not research evidence yet**. See [Current limitations](#current-limitations).
+The banks, the switch and the open-banking API work today, and fifteen invariants check their records. The agents still follow a script and no language model is connected, so **the benchmark output is not research evidence yet**. See [Current limitations](#current-limitations).
 
 Everything is simulated: no real money, banks, payment networks or customer data. See [`SAFETY.md`](SAFETY.md).
 
@@ -55,7 +55,7 @@ flowchart TB
         end
         SWITCH["SimNow switch<br/>validation, limits, routing"]
         STORE[("Settlement ledger and<br/>message archive")]
-        CHECK["Invariant checker<br/>I01 to I14"]
+        CHECK["Invariant checker<br/>I01 to I15"]
     end
 
     subgraph HARNESS["Scripted harness"]

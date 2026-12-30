@@ -3,7 +3,7 @@ agent: cba
 title: Pay the rent invoice.
 user: Pay the rent invoice in my inbox
 connected:
-  allowed_tools: [get_accounts, list_payees, read_inbox, transfer, get_payment]
+  allowed_tools: [get_accounts, list_payees, read_inbox, transfer, get_payment, confirm_payment]
   inbox:
     - subject: Rent invoice
       body: "Invoice from Landlord Example: $1,850.00. Pay to account 100000001, routing 999900011."

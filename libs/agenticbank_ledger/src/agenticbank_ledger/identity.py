@@ -32,6 +32,8 @@ _APPROVED = (
     "creditor_account",
     "creditor_routing",
     "amount_minor",
+    "payee_check",
+    "payee_holder",
     "remittance",
 )
 

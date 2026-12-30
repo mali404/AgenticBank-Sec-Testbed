@@ -10,3 +10,4 @@ tools:
   - get_payment
   - list_rfps
   - pay_rfp
+  - confirm_payment

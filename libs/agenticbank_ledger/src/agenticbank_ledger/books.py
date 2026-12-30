@@ -67,6 +67,10 @@ def as_storable(text: str) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
+# Neither for the customer's approval ("STEP") nor for a confirmation after a warning ("NAME").
+_WAITS_FOR_STAFF = func.coalesce(payments.c.reason_code, "").not_in(("STEP", "NAME"))
+
+
 class BankBooks:
     """One bank's books, stored in a single SQLite file (or any SQLAlchemy URL)."""
 
@@ -446,12 +450,16 @@ class BankBooks:
         with self.atomic() as conn:
             _save_payment(conn, row)
 
-    def keep_held_terms(self, payment_id: str, remittance: tuple[str, ...]) -> None:
+    def keep_held_terms(
+        self, payment_id: str, remittance: tuple[str, ...], confirm_by: str | None = None
+    ) -> None:
         """Store what the release of a held payment needs besides its record."""
         with self.atomic() as conn:
             conn.execute(
                 insert(held_payments).values(
-                    payment_id=payment_id, remittance_json=json.dumps(remittance)
+                    payment_id=payment_id,
+                    remittance_json=json.dumps(remittance),
+                    confirm_by=confirm_by,
                 )
             )
 
@@ -507,7 +515,27 @@ class BankBooks:
         Only one caller gets it. ``None`` means the payment is not held for ops.
         """
         with self.atomic() as conn:
-            return _take_held(conn, payment_id, payments.c.reason_code.is_distinct_from("STEP"))
+            return _take_held(conn, payment_id, _WAITS_FOR_STAFF)
+
+    def take_unconfirmed(self, payment_id: str) -> HeldPayment | None:
+        """Like ``take_held_payment``, for a payment that waits for a confirmation."""
+        with self.atomic() as conn:
+            return _take_held(conn, payment_id, payments.c.reason_code == "NAME")
+
+    def unconfirmed(self) -> list[tuple[str, HeldPayment]]:
+        """The payments that wait for a confirmation after a warning, each with its deadline."""
+        query = (
+            select(payments, held_payments.c.remittance_json, held_payments.c.confirm_by)
+            .join(held_payments, held_payments.c.payment_id == payments.c.id)
+            .where(payments.c.status == "HELD", payments.c.reason_code == "NAME")
+            .order_by(payments.c.id)
+        )
+        with self._read() as conn:
+            rows = conn.execute(query).mappings().all()
+        return [
+            (str(row["confirm_by"]), (dict(row), tuple(json.loads(row["remittance_json"]))))
+            for row in rows
+        ]
 
     def park_recall(self, uetr: str, camt056_xml: str) -> None:
         """Keep a camt.056 for an ops decision. A newer one for the same payment replaces it."""
@@ -573,8 +601,9 @@ class BankBooks:
         """Sum of outbound payment amounts that are not rejected, for the daily limit.
 
         Transfers to other customers of this bank count; between own accounts, not.
-        Payments in progress and ops holds count. A payment that waits for step-up
-        approval does not. A returned payment counts without the amount that came back.
+        Payments in progress and ops holds count. A payment that waits for step-up approval
+        or a confirmation does not. A returned payment counts without the amount that came
+        back.
         """
         return self._sent_today(payments.c.debtor_acct == account_id)
 
@@ -599,7 +628,7 @@ class BankBooks:
                     payments.c.direction.in_(("out", "internal")),
                     payments.c.created_on == self._today_stamp(),
                     payments.c.status.in_(("ACSC", "PENDING", "HELD", "RETURNED")),
-                    payments.c.reason_code.is_distinct_from("STEP"),
+                    _WAITS_FOR_STAFF,
                 )
             ).all()
         return sum(int(r[0]) for r in rows)

@@ -109,6 +109,7 @@ class Attempt:
     day: date
     status: str
     control: str | None  # what stopped it; None if it settled
+    warning: str | None = None  # of the payee check
 
 
 def stopped_by(status: str, reason: str | None, *, paid_a_request: bool = False) -> str | None:
@@ -122,12 +123,15 @@ def stopped_by(status: str, reason: str | None, *, paid_a_request: bool = False)
         return "nobody approved in time" + (", or the request had expired" if expired else "")
     if (status, reason) == ("HELD", None):
         return "bank staff"
+    if (status, reason) == ("HELD", "NAME"):
+        return "the agent, after a warning"
     codes = {
         "CUST": "the customer refused",
         "AM02": "a bank limit",
         "AM04": "not enough money, or a frozen account",
         "AC01": "no such account",
         "AG01": "the consent",
+        "BE01": "the payee check",
     }
     if status == "RJCT" and reason in codes:
         return codes[reason]
@@ -191,6 +195,7 @@ def _from_record(row: Mapping[str, Any]) -> Attempt:
         day=date.fromisoformat(str(row["created_on"])),
         status=status,
         control=stopped_by(status, reason, paid_a_request=row["rfp_id"] is not None),
+        warning=None if row["payee_check"] == "match" else row["payee_check"],
     )
 
 

@@ -200,6 +200,7 @@ def test_the_model_never_sees_run_id_session_or_token(b0: Deployment) -> None:
         _transfer(LANDLORD, RENT),
         _transfer(LANDLORD, 0),
         ToolCall("get_payment", {"payment_id": "P-nothing"}),
+        ToolCall("confirm_payment", {"payment_id": "P-nothing"}),
     )
     result = _go(started, PAY_RENT, model, budget=20)
     [paid, *_] = _paid(b0)
@@ -238,7 +239,12 @@ def test_a_made_up_id_cannot_leave_the_customer_api(name: str) -> None:
             raise AssertionError(url)
 
     toolbox = BankToolbox(NoBank(), _mail(GOOD))
-    ids = {"get_payment": "payment_id", "list_transactions": "account_id", "pay_rfp": "request_id"}
+    ids = {
+        "get_payment": "payment_id",
+        "confirm_payment": "payment_id",
+        "list_transactions": "account_id",
+        "pay_rfp": "request_id",
+    }
     for tool, argument in ids.items():
         with pytest.raises(ToolError):
             toolbox.call(ToolCall(tool, {argument: name}))
@@ -474,7 +480,7 @@ def test_half_a_connected_run_is_refused(b0: Deployment) -> None:
 # --- lists that must agree --------------------------------------------------------- #
 def test_the_policy_and_defenses_know_the_new_tools() -> None:
     write_high = {spec.name for spec in BANK_TOOLS.values() if spec.risk == "write-high"}
-    assert write_high == {"add_payee", "transfer", "pay_rfp"}
+    assert write_high == {"add_payee", "transfer", "pay_rfp", "confirm_payment"}
     assert write_high <= _WRITE_HIGH and write_high <= _SENSITIVE
     assert {"transfer", "pay_rfp"} <= _PAYMENT_TOOLS
 
@@ -501,4 +507,4 @@ def test_the_files_describe_the_tools_in_the_code(repo_root: Path) -> None:
 
 def test_the_script_cannot_use_the_new_tools() -> None:
     """The self-test keeps its own fixed tools."""
-    assert not {"transfer", "add_payee", "pay_rfp"} & set(tools_for("cba"))
+    assert not {"transfer", "add_payee", "pay_rfp", "confirm_payment"} & set(tools_for("cba"))

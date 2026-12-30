@@ -1,5 +1,4 @@
 # Baseline B2. These settings replace the controls of all three banks for a whole run.
-# Cannot start yet: the payee check is not built.
 id: B2
 name: Blocking payee check
 controls:

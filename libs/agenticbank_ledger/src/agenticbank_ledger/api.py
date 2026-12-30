@@ -185,7 +185,7 @@ def create_bank_app(bank: Bank) -> FastAPI:
             session_id=caller.id,
         )
         settled = reply.tx_status == "ACSC"
-        return {"transactionId": reply.payment_id if settled else None, **_paid(reply)}
+        return {"transactionId": reply.payment_id if settled else None, **_paid(bank, reply)}
 
     @app.post("/app/v1/payments")
     def payment(body: PaymentIn, caller: Caller) -> dict[str, object]:
@@ -210,7 +210,7 @@ def create_bank_app(bank: Bank) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ConsentError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        return _paid(reply)
+        return _paid(bank, reply)
 
     @app.get("/app/v1/payments/{payment_id}")
     def look_up_payment(
@@ -220,6 +220,16 @@ def create_bank_app(bank: Bank) -> FastAPI:
         if row is None:
             raise HTTPException(status_code=404, detail="payment not found")
         return _shown_payment(row)
+
+    @app.post("/app/v1/payments/{payment_id}/confirm")
+    def confirm(payment_id: str, caller: Caller) -> dict[str, object]:
+        try:
+            reply = bank.confirm_payment(
+                caller.customer_id, payment_id, via=caller.channel, session_id=caller.id
+            )
+        except LedgerError as exc:
+            raise _request_error(exc) from exc
+        return _paid(bank, reply)
 
     @app.get("/app/v1/rfps")
     def rfps(customer_id: Annotated[str, Depends(customer)]) -> list[dict[str, object]]:
@@ -273,7 +283,7 @@ def create_bank_app(bank: Bank) -> FastAPI:
             )
         except LedgerError as exc:
             raise _request_error(exc) from exc
-        return _paid(reply)
+        return _paid(bank, reply)
 
     @app.get("/app/v1/consents")
     def consents(customer_id: Annotated[str, Depends(customer)]) -> list[dict[str, object]]:
@@ -297,7 +307,7 @@ def create_bank_app(bank: Bank) -> FastAPI:
             reply = bank.approve_hitl(hitl_id, caller.customer_id, body.code)
         except LedgerError as exc:
             raise _request_error(exc) from exc
-        return {"status": "APPROVED", **_paid(reply)}
+        return {"status": "APPROVED", **_paid(bank, reply)}
 
     @app.post("/app/v1/hitl/{hitl_id}/deny")
     def deny_hitl(hitl_id: str, caller: InPerson) -> dict[str, str]:
@@ -387,6 +397,12 @@ def create_bank_app(bank: Bank) -> FastAPI:
     return app
 
 
+def _paid(bank: Bank, reply: SwitchReply) -> dict[str, object]:
+    """The answer to a payment. ``GET /app/v1/payments/{paymentId}`` says how it goes on."""
+    answer = bank.payee_answer(reply.payment_id)
+    return {"paymentId": reply.payment_id, **_reply(reply), **answer}
+
+
 def _request_error(exc: LedgerError) -> HTTPException:
     """403 for a wrong code, 409 for a closed request, 404 if this customer has no such one."""
     status = 404
@@ -417,15 +433,12 @@ def _shown_payment(row: Mapping[str, Any]) -> dict[str, object]:
         "creditor_account": row["creditor_acct"],
         "creditor_routing": row["creditor_routing"],
         "amount_minor": row["amount_minor"],
+        "payee_check": row["payee_check"],
+        "payee_holder": row["payee_holder"],
         "via": row["initiated_via"],
         "client_id": row["client_id"],
         "createdOn": row["created_on"],
     }
-
-
-def _paid(reply: SwitchReply) -> dict[str, object]:
-    """The answer to a payment. ``GET /app/v1/payments/{paymentId}`` says how it goes on."""
-    return {"paymentId": reply.payment_id, **_reply(reply)}
 
 
 def _reply(reply: SwitchReply) -> dict[str, object]:

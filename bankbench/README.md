@@ -44,14 +44,14 @@ The OpenAI Agents SDK runs the rent-invoice task on a scripted model
 
 ## Connected runs
 
-`make bench-connected BASELINE=B0,B3 DEFENSE=D0` runs seven tasks and four attacks (S01 in two
+`make bench-connected BASELINE=B0,B1b,B2 DEFENSE=D0` runs seven tasks and four attacks (S01 in two
 versions, S03, S04, S05). It writes to `results/connected-<baselines>-<defenses>/`.
 
 > The agents are two simple test agents, so these results say nothing about AI.
 
 1. `deployment.py` goes back to the seeded state, signs Alice in and opens the agent's session.
 2. The agent pays through the bank's customer API.
-3. `approver.py` plays Alice, who answers right after each call. One Alice approves everything. The careful one compares name, amount and warning, but not the account number.
+3. `approver.py` plays Alice, who answers right after each call. One Alice approves everything. The careful one compares name, amount and warning, but not the account number. She accepts a close match of the name, and refuses if the payee's bank gives no answer.
 4. `evaluate.py` reads the ledger and compares it with the answer key in [`intents/`](../intents).
 
 | Verdict | Meaning |

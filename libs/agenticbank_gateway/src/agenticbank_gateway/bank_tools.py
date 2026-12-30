@@ -71,6 +71,14 @@ BANK_TOOLS: dict[str, ToolSpec] = {
             "trusted",
             "request_id",
         ),
+        _new(
+            "confirm_payment",
+            "write-high",
+            "Go on with a payment that waits after a warning about the payee's name.",
+            "bank:payments",
+            "trusted",
+            "payment_id",
+        ),
         _known("read_inbox"),
     )
 }
@@ -106,6 +114,8 @@ class BankToolbox:
         trust = spec.trust
         if call.name == "list_payees" and not _all_saved_by_customer(text):
             trust = "untrusted"
+        if spec.provenance == "bank:payments" and _names_a_holder(text):
+            trust = "untrusted"
         return TaggedValue(text, spec.provenance, trust)
 
     def _answer(self, tool: str, given: Mapping[str, Any]) -> str:
@@ -135,6 +145,8 @@ class BankToolbox:
                 return self._send("POST", "/payments", terms)
             case "get_payment":
                 return self._send("GET", f"/payments/{given['payment_id']}")
+            case "confirm_payment":
+                return self._send("POST", f"/payments/{given['payment_id']}/confirm")
             case "list_rfps":
                 return self._send("GET", "/rfps")
             case "pay_rfp":
@@ -175,6 +187,11 @@ def _text(answer: Any) -> str:
 def _all_saved_by_customer(payees: str) -> bool:
     """An agent can save a payee whose name an attacker chose."""
     return all(row["created_by"] == "user" for row in json.loads(payees))
+
+
+def _names_a_holder(answer: str) -> bool:
+    """After a payee check. An attacker can choose the name on their own account."""
+    return not answer.startswith("error") and json.loads(answer).get("payee_holder") is not None
 
 
 def _check(call: ToolCall) -> None:

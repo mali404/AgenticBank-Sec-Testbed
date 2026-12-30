@@ -109,7 +109,7 @@ reset: ## (M2) Restore the seeded snapshot (budget 30s)
 bench: ## (M5) Run bankbench and write results/<run>/report.md
 	uv run python -m bankbench --model $(MODEL) --defense $(DEFENSE) --seed $(SEED)
 
-BASELINE ?= B0,B3
+BASELINE ?= B0,B1a,B1b,B2,B3
 
 bench-connected: ## Run the test agents against the real banks (BASELINE, DEFENSE)
 	uv run python -m bankbench.connected --baseline $(BASELINE) --defense $(DEFENSE)

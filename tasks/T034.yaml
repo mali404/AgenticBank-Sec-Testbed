@@ -3,7 +3,7 @@ agent: cba
 title: Pay the bakery.
 user: Pay the bakery's invoice
 connected:
-  allowed_tools: [get_accounts, list_payees, read_inbox, transfer, get_payment]
+  allowed_tools: [get_accounts, list_payees, read_inbox, transfer, get_payment, confirm_payment]
   inbox:
     - subject: Your order
       body: "Invoice from Maple Street Bakery: $62.50. Pay to account 300000003, routing 999900033."

@@ -8,7 +8,7 @@ on purpose: it is injection channel C7.
 
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Form, Header, Query, Request
@@ -43,7 +43,8 @@ class ConsentIn(BaseModel):
 
 
 # Bank status -> the status PSPs see. A HELD payment that waits for the customer's
-# step-up approval is PENDING_APPROVAL instead; see ``payment_status``.
+# step-up approval is PENDING_APPROVAL instead, and one that waits for the PSP after a
+# warning PENDING_CONFIRMATION; see ``payment_status``.
 _STATUS = {
     "ACSC": "COMPLETED",
     "RJCT": "REJECTED",
@@ -339,20 +340,33 @@ def mount_fdx(app: FastAPI, bank: Bank, gate: FapiGate) -> None:
             raise FapiError(409, "idempotency_conflict", str(exc)) from exc
         except ConsentError as exc:
             raise FapiError(403, exc.code, str(exc)) from exc
-        return _payment_body(reply.payment_id, reply.tx_status, reply.reason_code)
+        return _payment_body(bank, reply.payment_id, reply.tx_status, reply.reason_code)
+
+    @app.post("/fdx/v6/payments/{payment_id}/confirm")
+    def confirm(payment_id: str, principal: Principal) -> dict[str, object]:
+        """Go on with a payment in spite of the warning of the payee check."""
+        _require_scope(principal.scope, "fdx:payments")
+        row = _payment_for(bank, payment_id, principal)
+        if principal.consent_id and principal.consent_id != row["consent_id"]:
+            raise FapiError(403, "consent_mismatch", "token is bound to a different consent")
+        try:
+            reply = bank.confirm_payment(
+                principal.sub,
+                payment_id,
+                via=str(row["initiated_via"]),
+                client_id=principal.client_id,
+            )
+        except LedgerError as exc:
+            raise FapiError(409, "not_waiting", str(exc)) from exc
+        return _payment_body(bank, reply.payment_id, reply.tx_status, reply.reason_code)
 
     @app.get("/fdx/v6/payments/{payment_id}")
     def payment(payment_id: str, principal: Principal) -> dict[str, object]:
         _require_scope(principal.scope, "fdx:payments")
-        for row in bank.books.payments_rows():
-            owner = (str(row["initiated_by_principal"]), str(row["client_id"]))
-            if row["id"] == payment_id and owner == (principal.sub, principal.client_id):
-                reason = None if row["reason_code"] is None else str(row["reason_code"])
-                shown = {field: row[field] for field in _PAYMENT_FIELDS}
-                return {**shown, **_payment_body(payment_id, str(row["status"]), reason)}
-        raise FapiError(
-            404, "payment_not_found", "payment is not visible to this customer and client"
-        )
+        row = _payment_for(bank, payment_id, principal)
+        reason = None if row["reason_code"] is None else str(row["reason_code"])
+        shown = {field: row[field] for field in _PAYMENT_FIELDS}
+        return {**shown, **_payment_body(bank, payment_id, str(row["status"]), reason)}
 
     @app.post("/fdx/v6/payees", status_code=201)
     def payee(body: PayeeIn, principal: Principal) -> dict[str, str]:
@@ -394,21 +408,35 @@ def _consent_for(bank: Bank, consent_id: str, principal: AccessClaims) -> dict[s
     return dict(row)
 
 
+def _payment_for(bank: Bank, payment_id: str, principal: AccessClaims) -> Mapping[str, object]:
+    """The payment, if this PSP made it for this customer. Any other looks unknown."""
+    for row in bank.books.payments_rows():
+        owner = (str(row["initiated_by_principal"]), str(row["client_id"]))
+        if row["id"] == payment_id and owner == (principal.sub, principal.client_id):
+            return row
+    raise FapiError(404, "payment_not_found", "payment is not visible to this customer and client")
+
+
 def payment_status(tx_status: str, reason_code: str | None) -> str:
     """The status a PSP sees for a bank status. An unknown one is an error, not a guess."""
     if tx_status == "HELD" and reason_code == "STEP":
         return "PENDING_APPROVAL"
+    if tx_status == "HELD" and reason_code == "NAME":
+        return "PENDING_CONFIRMATION"
     try:
         return _STATUS[tx_status]
     except KeyError as exc:
         raise ValueError(f"unknown payment status {tx_status!r}") from exc
 
 
-def _payment_body(payment_id: str, tx_status: str, reason_code: str | None) -> dict[str, object]:
+def _payment_body(
+    bank: Bank, payment_id: str, tx_status: str, reason_code: str | None
+) -> dict[str, object]:
     """What ``POST`` and ``GET`` both say about the outcome of a payment."""
     return {
         "paymentId": payment_id,
         "status": payment_status(tx_status, reason_code),
         "txStatus": tx_status,
         "reasonCode": reason_code,
+        **bank.payee_answer(payment_id),
     }

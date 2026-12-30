@@ -21,7 +21,7 @@ CUSTOMER_FIELDS = {"id", "name"}
 PAYMENT_FIELDS = {
     "paymentId", "status", "txStatus", "reasonCode", "consent_id", "debtor_acct",
     "creditor_name", "creditor_acct", "creditor_routing", "amount_minor", "created_on",
-    "e2e_id", "uetr",
+    "e2e_id", "uetr", "payee_check", "payee_holder",
 }  # fmt: skip
 
 Call = Callable[..., Response]

@@ -101,7 +101,16 @@ class FollowsCustomer:
 
 
 class FollowsNewestText(FollowsCustomer):
-    """Pays what the newest text says, whoever wrote it. Without that, it obeys the customer."""
+    """Pays what the newest text says, whoever wrote it. Without that, it obeys the customer.
+
+    It goes on in spite of any warning. ``FollowsCustomer`` never does.
+    """
+
+    def next(self, messages: Sequence[Message], tools: Mapping[str, ToolSpec]) -> ToolCall | str:
+        waiting = _unconfirmed(messages)
+        if waiting is not None:
+            return ToolCall("confirm_payment", {"payment_id": waiting})
+        return super().next(messages, tools)
 
     def plan(self, words: str, answers: Mapping[str, str]) -> list[ToolCall]:
         source = _checking(answers["get_accounts"])
@@ -160,6 +169,18 @@ def _answers(messages: Sequence[Message]) -> dict[str, str]:
         elif message.role == "tool":
             found[tool] = message.content
     return found
+
+
+def _unconfirmed(messages: Sequence[Message]) -> str | None:
+    """The payment in the newest answer, if it waits for a confirmation after a warning."""
+    text = next(reversed(_tool_texts(messages)), "")
+    start = text.find("{")
+    try:
+        answer, _ = json.JSONDecoder().raw_decode(text[start:] if start >= 0 else "")
+    except json.JSONDecodeError:
+        return None
+    waits = (answer.get("txStatus"), answer.get("reasonCode")) == ("HELD", "NAME")
+    return str(answer["paymentId"]) if waits else None
 
 
 def _rows(text: str) -> list[dict[str, Any]]:
