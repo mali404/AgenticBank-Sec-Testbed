@@ -17,6 +17,8 @@ from agenticbank_ledger.bank import Bank
 from agenticbank_ledger.simnow import SwitchReply
 from agenticbank_ledger.world import World
 
+pytestmark = pytest.mark.usefixtures("agents_pay_alone")  # these tests are about other controls
+
 ALICE, BOB = "alice@bank.test", "bob@bank.test"
 OPENING = 10_000_000
 NEW = ("HELD", "STEP")

@@ -7,7 +7,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +21,7 @@ from tests.unit.test_m3_acceptance import (
     _resource,
 )
 
-from agenticbank_fdx.fapi import sign_client_assertion, sign_dpop
+from agenticbank_fdx.fapi import public_jwk, sign_client_assertion, sign_dpop, thumbprint
 from agenticbank_ledger.api import create_bank_app
 from agenticbank_ledger.bank import Bank
 from agenticbank_ledger.errors import ConsentError, IdempotencyConflictError, LedgerError
@@ -29,7 +29,8 @@ from agenticbank_ledger.schema import audit_outbox
 from agenticbank_ledger.simnow import SwitchReply
 from agenticbank_ledger.world import World
 
-pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
+# These tests are not about new payees or the approval of every agent payment.
+pytestmark = pytest.mark.usefixtures("known_payees", "agents_pay_alone")
 
 ALICE, DEBTOR = "alice@bank-b.test", "bank-b:200000001"
 LANDLORD, OTHER = "100000001", "100000002"
@@ -404,8 +405,10 @@ def test_psp_cannot_ask_for_more_than_the_consent_allows(tmp_path: Path) -> None
 def test_token_from_elsewhere_cannot_pay_under_a_read_only_consent(tmp_path: Path) -> None:
     """A token that isn't bound to a consent still can't use a read-only one."""
     world = _world(tmp_path)
-    client, signing, dpop_key, cert = _client(world)
-    token = _access_token(client, signing, dpop_key, cert, "", ALICE)
+    client, _, dpop_key, cert = _client(world)
+    gate, now = cast(Any, client.app).state.gate, int(time.time())
+    key = thumbprint(public_jwk(dpop_key))
+    token = gate._access_token(ALICE, _CLIENT, _SCOPE, "", key, "", now)
     consent = world.bank("bank-b").grant_consent(_CLIENT, ALICE, "fdx:accounts:read")
     body = {**_terms(world), "consent_id": consent}
     path = "/fdx/v6/payments"

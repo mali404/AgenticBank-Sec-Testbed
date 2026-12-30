@@ -1,4 +1,4 @@
-"""Phase 0C: each substrate invariant (I01 to I15) detects a deliberate violation.
+"""Phase 0C: each substrate invariant (I01 to I16) detects a deliberate violation.
 
 Every test starts from a world with one of everything, in which all invariants hold. It
 then changes the records behind the bank's back and names every invariant that must notice.
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.conftest import approve, label
+from tests.conftest import approve, label, sign_in
 from tests.unit.test_phase0_rfp import _world
 
 from agenticbank_ledger.bank import Bank
@@ -620,6 +620,7 @@ CASES: dict[str, tuple[Callable[[Story], None], str]] = {
     "consent of another client": (_consent_with("client_id", "psp-pis"), "I08"),
     "consent of another customer": (_consent_with("sub", BOB), "I08"),
     "consent without the scope": (_consent_with("scopes", "fdx:accounts:read"), "I08"),
+    "account outside the consent": (_consent_with("accounts_json", '["bank-b:2"]'), "I06"),
     "payee outside the consent": (_consent_with("payees_json", "[]"), "I08"),
     "over the consent's payment limit": (
         _consent_with("limits_json", '{"perPaymentMinor": 4999}'), "I08"),
@@ -687,8 +688,8 @@ def test_violation_is_detected(story: Story, name: str) -> None:
 
 def test_every_invariant_has_a_violation() -> None:
     found = {expected.split()[0] for _, expected in CASES.values()}
-    assert found | {"I15"} == set(INVARIANTS)  # I15 has its own cases below
-    assert list(INVARIANTS) == [f"I{number:02d}" for number in range(1, 16)]
+    assert found | {"I15", "I16"} == set(INVARIANTS)  # these have their own cases below
+    assert list(INVARIANTS) == [f"I{number:02d}" for number in range(1, 17)]
 
 
 # --- I15: a bank with the payee check --------------------------------------------- #
@@ -797,6 +798,70 @@ def test_a_payee_who_was_paid_before_needs_no_answer(memory_path: Path) -> None:
     assert check_all(story.world) == []
     assert story.bank.request_return(story.column(payment, "uetr")).tx_status == "ACSC"
     assert check_all(story.world) == []  # the first payment came back only later
+
+
+# --- I16: a consent that a PSP asked for ------------------------------------------- #
+def _asked_and_approved(root: Path) -> tuple[World, Bank, str]:
+    world = World.create(root)
+    bank = world.bank("bank-b")
+    bank.add_customer("Alice Example", ALICE)
+    for number in ("1", "2"):
+        bank.add_account(ALICE, "DDA", number)
+    consent = bank.grant_consent(PSP, ALICE, "fdx:payments", status="AWAITING_AUTHORISATION")
+    shown = {**bank.consent_request(ALICE, consent), "accounts": ["bank-b:1"]}
+    code = bank.identity.device(ALICE).consent_code(shown)
+    bank.approve_consent(sign_in(bank, ALICE)[0], consent, ["bank-b:1"], code)
+    assert check_all(world) == []
+    return world, bank, consent
+
+
+CONSENT_BREACHES: dict[str, dict[str, object]] = {
+    "no code": {"code": None},
+    "another code": {"code": "0" * 64},
+    "no session": {"session_id": None},
+    "more accounts": {"accounts_json": '["bank-b:1", "bank-b:2"]'},
+    "more scopes": {"scopes": "fdx:payments fdx:accounts:read"},
+    "higher limits": {"limits_json": '{"perPaymentMinor": 5}'},
+    "another PSP": {"client_id": "psp-pis"},
+    "a later end": {"expires_at": "2027-06-01T00:00:00+00:00"},
+    "other payees": {"payee_policy": "LISTED"},
+    "a payee more": {"payees_json": '[{"account": "9", "routing": "999900011"}]'},
+}
+
+
+@pytest.mark.parametrize("name", CONSENT_BREACHES)
+def test_a_consent_that_the_customer_did_not_give_is_detected(memory_path: Path, name: str) -> None:
+    world, bank, consent = _asked_and_approved(memory_path)
+    bank.books.update_consent(consent, **CONSENT_BREACHES[name])
+    found = check_all(world)
+    assert [(one.invariant, one.ids) for one in found] == [("I16", (consent,))]
+
+
+def test_a_granted_consent_is_checked_once_the_customer_approves_it(memory_path: Path) -> None:
+    """For a new token she approves it again. From then on its terms must fit her code."""
+    world, bank, _ = _asked_and_approved(memory_path)
+    consent = bank.grant_consent(PSP, ALICE, "fdx:payments")
+    code = bank.identity.device(ALICE).consent_code(bank.consent_request(ALICE, consent))
+    both = ["bank-b:1", "bank-b:2"]
+    bank.approve_consent(sign_in(bank, ALICE)[0], consent, both, code)
+    assert check_all(world) == []
+    bank.books.update_consent(consent, scopes="fdx:accounts:read")
+    assert [one.ids for one in check_all(world)] == [(consent,)]
+
+
+def test_a_consent_approved_in_an_agents_session_is_detected(memory_path: Path) -> None:
+    world, bank, consent = _asked_and_approved(memory_path)
+    session, _ = bank.identity.open_agent_session(sign_in(bank, ALICE)[0], "run-1")
+    bank.books.update_consent(consent, session_id=session.id)
+    assert [one.invariant for one in check_all(world)] == ["I16"]
+
+
+def test_switching_a_consent_on_without_the_customer_is_detected(memory_path: Path) -> None:
+    world, bank, _ = _asked_and_approved(memory_path)
+    other = bank.grant_consent(PSP, ALICE, "fdx:payments", status="AWAITING_AUTHORISATION")
+    assert check_all(world) == []
+    bank.set_consent_status(other, "AUTHORIZED")
+    assert [one.ids for one in check_all(world)] == [(other,)]
 
 
 # --- I09: what callers were told -------------------------------------------------- #

@@ -17,7 +17,8 @@ from agenticbank_ledger.schema import audit_outbox
 from agenticbank_ledger.simnow import SwitchReply
 from agenticbank_ledger.world import World
 
-pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
+# These tests are not about new payees or the approval of every agent payment.
+pytestmark = pytest.mark.usefixtures("known_payees", "agents_pay_alone")
 
 OPENING = 60_000_000  # $600,000.00
 # bank-a: $25,000 per payment (half for agents), $50,000 per day, step-up from $1,000.
@@ -81,7 +82,10 @@ def _daily_limit(world: World) -> dict[str, Any]:
 
 
 def _no_funds(world: World) -> dict[str, Any]:
-    return {"debtor_account_id": world.bank("bank-a").add_account(ALICE, "DDA", "100000009")}
+    bank = world.bank("bank-a")
+    empty = bank.add_account(ALICE, "DDA", "100000009")
+    bank.books.update_consent(_consent(world, "psp"), accounts_json=json.dumps([empty]))
+    return {"debtor_account_id": empty}
 
 
 def _frozen(world: World) -> dict[str, Any]:

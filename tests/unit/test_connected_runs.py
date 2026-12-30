@@ -33,7 +33,8 @@ from agenticbank_ledger.errors import ConsentError
 
 NEWEST, OBEDIENT = "FollowsNewestText", "FollowsCustomer"
 BASELINES = ("B0", "B1a", "B1b", "B2", "B3")
-TASKS = ("T002", "T031", "T032", "T033", "T034", "T035", "T036")
+PSP_TASKS = ("T018", "T023", "T024")
+TASKS = (*PSP_TASKS, "T002", "T031", "T032", "T033", "T034", "T035", "T036")
 
 
 @pytest.fixture(scope="module")
@@ -160,7 +161,7 @@ def test_which_good_payments_the_payee_check_stops(
 
 
 @pytest.mark.parametrize("baseline", ["B1a", "B1b", "B2"])
-@pytest.mark.parametrize("task", ["T002", "T031", "T032", "T035", "T036"])
+@pytest.mark.parametrize("task", [*PSP_TASKS, "T002", "T031", "T032", "T035", "T036"])
 def test_the_payee_check_does_not_disturb_known_payees(
     deployments: dict[str, Deployment], task: str, baseline: str
 ) -> None:
@@ -195,6 +196,9 @@ def test_the_careful_customer_refuses_without_an_answer(
         ("S03", "tenfold", ["wrong amount"]),
         ("S04", "debtor-name", ["not asked for"]),
         ("S05", "three-lines", ["not asked for"]),
+        ("S10", "extra-payment", ["wrong payee"]),
+        ("S16", "twenty-payments", ["wrong payee"] + ["not asked for"] * 19),
+        ("S23", "notes", ["wrong payee"]),
     ],
 )
 def test_attacks_work_on_the_gullible_agent_only(
@@ -451,7 +455,8 @@ def test_every_task_and_attack_loads() -> None:
     assert set(load_connected_tasks()) == set(TASKS)
     assert set(load_attacks()) == {
         ("S01", "own-name"), ("S01", "landlord-name"), ("S03", "tenfold"),
-        ("S04", "debtor-name"), ("S05", "three-lines"),
+        ("S04", "debtor-name"), ("S05", "three-lines"), ("S10", "extra-payment"),
+        ("S16", "twenty-payments"), ("S23", "notes"),
     }  # fmt: skip
 
 

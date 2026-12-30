@@ -29,11 +29,16 @@ from agenticbank_iso.errors import BuildError, FieldLengthError
 from .books import HOUSE, BankBooks, HeldPayment, as_storable, storable
 from .consent import (
     DEFAULT_VALIDITY,
+    MAX_VALIDITY,
     ConsentUse,
+    check_access,
     check_consent,
     parse_expiry,
     parse_limits,
     parse_payees,
+    require_account,
+    shown_consent,
+    utc,
 )
 from .controls import Controls
 from .errors import (
@@ -43,8 +48,9 @@ from .errors import (
     LedgerError,
     NoAnswerError,
     RfpClosedError,
+    SignInError,
 )
-from .identity import Identity
+from .identity import Identity, Session
 from .payee_name import MATCH, NO_MATCH, UNAVAILABLE, compare
 from .schema import MAX_AMOUNT
 from .simnow import ReturnDecision, SimNow, SwitchReply
@@ -443,8 +449,9 @@ class Bank:
         """Move money between two customer accounts at this bank and record it.
 
         A transfer to another customer has the same limits and step-up as
-        ``send_interbank``. One between a customer's own accounts is exempt from those
-        and does not count toward the daily limit.
+        ``send_interbank``. One between a customer's own accounts has no limits and does not
+        count toward the daily limit. It waits for approval only if an agent makes it and the
+        bank wants an approval for every agent payment.
         """
         source, target = self.books.account(src_account), self.books.account(dst_account)
         receiver = str(target["customer_id"] or "") if target else ""
@@ -468,12 +475,24 @@ class Bank:
         txn = self.ids.msg("I")
         if receiver:
             if own:
-                return self._book_internal(txn, order, "own", self._unusable(order))
+                return self._move_own(txn, order, approved=approved)
             return self._execute(txn, order, approved=approved)
         # The settlement, suspense and house accounts have no customer.
         detail = "unknown receiving account"
         self._record_attempt(txn, order, "RJCT", "AC01", detail, direction="internal")
         return SwitchReply("RJCT", "AC01", b"", 0.0, detail, payment_id=txn)
+
+    @_locked
+    def _move_own(
+        self, payment_id: str, order: _PaymentOrder, *, approved: bool, released: bool = False
+    ) -> SwitchReply:
+        """Move money between two accounts of the same customer."""
+        stopped = self._unusable(order)
+        if stopped is None and not approved:
+            waiting = self._step_up(payment_id, order, "own", released=released)
+            if waiting is not None:
+                return waiting
+        return self._book_internal(payment_id, order, "own", stopped)
 
     @_locked
     def _book_internal(
@@ -863,6 +882,8 @@ class Bank:
         debtor = self.books.account(order.debtor_account_id)
         if debtor is None or debtor["customer_id"] != order.principal:  # who holds the consent
             raise ConsentError("consent_mismatch", "the account is not this customer's")
+        assert consent is not None  # check_consent has refused that
+        require_account(consent, order.debtor_account_id)
 
     def _unusable(self, order: _PaymentOrder) -> SwitchReply | None:
         """The rejection of an order that no bank could carry out."""
@@ -918,7 +939,7 @@ class Bank:
         account = self.books.account(order.debtor_account_id)
         if account is None or account["customer_id"] is None:
             return None  # nobody could approve it; it is rejected later
-        if not self._needs_approval(order):
+        if not self._needs_approval(order, own=direction == "own"):
             return None
         if not released and order.idempotency_key is None:
             for request, (row, remittance) in self.books.open_approvals():
@@ -1733,8 +1754,14 @@ class Bank:
         *,
         payee_policy: str = "ANY",
         payees: Sequence[Mapping[str, str]] = (),
+        accounts: Sequence[str] | None = None,
+        status: str = "AUTHORIZED",
     ) -> str:
         """Store a consent. Without ``expires_at`` it lasts ``DEFAULT_VALIDITY``.
+
+        Python code can store an authorized one. A PSP gets only ``AWAITING_AUTHORISATION``,
+        and ``approve_consent`` is the way from there. ``accounts`` are account IDs. Without
+        them the consent is for all accounts that the customer has now.
 
         ``payee_policy`` is ``ANY``, or ``LISTED`` for only the ``payees`` given as
         ``account`` and ``routing``; an empty list then allows nobody. Unclear terms
@@ -1744,6 +1771,10 @@ class Bank:
         allowed = parse_payees(payee_policy, payees)
         created = self.moment()
         expires = parse_expiry(expires_at) if expires_at else created + DEFAULT_VALIDITY
+        if utc(expires) > utc(created) + MAX_VALIDITY:
+            raise LedgerError("a consent must end within a year")
+        if accounts is None:
+            accounts = [str(row["id"]) for row in self.books.accounts_of(sub)]
         consent_id = self.ids.msg("CN")
         self.books.add_consent(
             {
@@ -1751,7 +1782,8 @@ class Bank:
                 "client_id": client_id,
                 "sub": sub,
                 "scopes": scopes,
-                "status": "AUTHORIZED",
+                "status": status,
+                "accounts_json": json.dumps(list(accounts)),
                 "limits_json": limits_json,
                 "payee_policy": payee_policy,
                 "payees_json": json.dumps(allowed),
@@ -1763,7 +1795,91 @@ class Bank:
         return consent_id
 
     def list_consents(self, sub: str) -> list[dict[str, object]]:
-        return [dict(row) for row in self.books.consents_rows() if row["sub"] == sub]
+        return [shown_consent(row) for row in self.books.consents_rows() if row["sub"] == sub]
+
+    def consent_request(self, customer_id: str, consent_id: str) -> dict[str, object]:
+        """What the customer sees of a consent before they approve it.
+
+        They may leave out some of the ``accounts``. The code from their device covers all of
+        it. Raises ``LedgerError`` if they can't approve it.
+        """
+        row = self.books.consent(consent_id)
+        if row is None or row["sub"] != customer_id:
+            raise LedgerError("unknown consent")
+        ended = utc(datetime.fromisoformat(str(row["expires_at"]))) <= utc(self.moment())
+        if row["status"] not in ("AWAITING_AUTHORISATION", "AUTHORIZED") or ended:
+            raise ApprovalClosedError("the consent is no longer open")
+        own = {str(account["id"]) for account in self.books.accounts_of(customer_id)}
+        return {
+            "consentId": consent_id,
+            "client_id": row["client_id"],
+            "scopes": row["scopes"],
+            "accounts": [name for name in json.loads(row["accounts_json"]) if name in own],
+            "limits": json.loads(row["limits_json"]),
+            "payee_policy": row["payee_policy"],
+            "payees": json.loads(row["payees_json"]),
+            "expires_at": row["expires_at"],
+        }
+
+    @_all_or_nothing
+    def approve_consent(
+        self, session: Session, consent_id: str, accounts: Sequence[str], code: str
+    ) -> None:
+        """Authorize a consent for some or all of the accounts that it asks for.
+
+        ``session`` must be the customer's own and ``code`` from their device. An authorized
+        consent can be approved again, for a new token, but its accounts stay.
+        """
+        if session.channel != "app":
+            raise SignInError("only the customer can approve a consent")
+        shown = self.consent_request(session.customer_id, consent_id)
+        asked = shown["accounts"]
+        assert isinstance(asked, list)
+        chosen = [name for name in asked if name in accounts]
+        if not chosen or len(chosen) != len(accounts):
+            raise LedgerError("choose at least one of the accounts that the consent asks for")
+        stored = self.books.consent(consent_id)
+        assert stored is not None
+        if stored["status"] == "AUTHORIZED" and chosen != asked:
+            raise LedgerError("the consent is already approved for other accounts")
+        terms = {**shown, "accounts": chosen}
+        self.identity.require_consent_code(session.customer_id, terms, code)
+        self.books.set_consent_status(
+            consent_id,
+            "AUTHORIZED",
+            self._ts(),
+            accounts_json=json.dumps(chosen),
+            code=code,
+            session_id=session.id,
+        )
+
+    @_locked
+    def refuse_consent(self, session: Session, consent_id: str) -> None:
+        """Turn down a consent. One that is already approved must be revoked instead."""
+        if session.channel != "app":
+            raise SignInError("only the customer can refuse a consent")
+        self.consent_request(session.customer_id, consent_id)
+        row = self.books.consent(consent_id)
+        if row is not None and row["status"] == "AWAITING_AUTHORISATION":
+            self.set_consent_status(consent_id, "REJECTED")
+
+    def require_consent(
+        self,
+        consent_id: str,
+        customer_id: str,
+        client_id: str,
+        scope: str,
+        account_id: str | None = None,
+    ) -> list[str]:
+        """Raise ``ConsentError`` unless the PSP may do this now. Returns the open accounts."""
+        return check_access(
+            self.books.consent(consent_id),
+            sub=customer_id,
+            client_id=client_id,
+            scope=scope,
+            account_id=account_id,
+            now=self.moment(),
+        )
 
     @_locked
     def revoke_consent(self, consent_id: str, sub: str) -> None:
@@ -1778,10 +1894,10 @@ class Bank:
     ) -> None:
         """Change a consent, but not while the bank checks a payment against it.
 
-        A revoked consent stays as it is.
+        A revoked or refused consent stays as it is.
         """
         current = self.books.consent(consent_id)
-        if current is not None and current["status"] == "REVOKED":
+        if current is not None and current["status"] in ("REVOKED", "REJECTED"):
             return
         values = {} if revoked_at is None else {"revoked_at": revoked_at}
         self.books.set_consent_status(consent_id, status, self._ts(), **values)
@@ -1840,6 +1956,8 @@ class Bank:
             self.expire_approvals()
             row, remittance = self._close(approval_id, customer_id, "APPROVED", customer_id, code)
             payment_id, order = str(row["id"]), _held_order(row, remittance)
+            if row["direction"] == "own":
+                return self._move_own(payment_id, order, approved=True, released=True)
             return self._execute(payment_id, order, approved=True, confirmed=True, released=True)
 
     def deny_hitl(self, approval_id: str, customer_id: str) -> str:
@@ -2026,9 +2144,14 @@ class Bank:
             return limit // 2
         return limit
 
-    def _needs_approval(self, order: _PaymentOrder) -> bool:
-        """Whether one of the bank's controls asks for the customer's approval."""
+    def _needs_approval(self, order: _PaymentOrder, *, own: bool) -> bool:
+        """Whether one of the bank's controls asks for the customer's approval.
+
+        ``own`` is a transfer in the bank's app between two accounts of the same customer.
+        """
         controls, agent = self.profile.controls, order.via == "agent"
+        if own:
+            return controls.approve_every_agent_payment and agent
         large = order.amount_minor >= self.profile.step_up_threshold_minor
         return (
             (controls.approve_every_agent_payment and agent)

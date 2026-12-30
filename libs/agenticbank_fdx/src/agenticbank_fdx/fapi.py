@@ -4,8 +4,8 @@ Keycloak is the identity server named in the deployment. These checks are the
 same decisions the resource server has to make when a token arrives: DPoP
 proofs (RFC 9449), pushed authorization requests (RFC 9126),
 ``private_key_jwt`` client authentication, and the mTLS sender constraint used
-by bank-a. Interactive login at Keycloak is represented by the ``sub`` stored
-with the pushed request. A raw ``/authorize`` query is rejected.
+by bank-a. The customer signs in at their bank and approves the consent there, before
+``authorize`` issues a code. A raw ``/authorize`` query is rejected.
 
 Nothing here copies the FDX specification. Tokens are testbed JWTs.
 """
@@ -133,8 +133,9 @@ class FapiGate:
         self._authenticate(client_assertion, client_assertion_type, audience, client_id)
         if code_challenge_method != "S256" or not code_challenge:
             raise FapiError(400, "invalid_request", "PKCE S256 is required")
-        if not redirect_uri or not scope or not sub:
-            raise FapiError(400, "invalid_request", "redirect_uri, scope and sub are required")
+        if not redirect_uri or not scope or not sub or not consent_id:
+            detail = "redirect_uri, scope, sub and consent_id are required"
+            raise FapiError(400, "invalid_request", detail)
         request_uri = _REQUEST_URI_PREFIX + secrets.token_urlsafe(24)
         self._pushed[request_uri] = _Pushed(
             client_id=client_id,
@@ -146,16 +147,25 @@ class FapiGate:
         )
         return request_uri
 
-    def authorize(self, request_uri: str | None) -> tuple[str, str, str]:
-        """Issue a code for a pushed request. Anything else is rejected.
-
-        Returns ``(code, redirect_uri, sub)``.
-        """
+    def pushed(self, request_uri: str | None) -> tuple[str, str]:
+        """The customer and the consent that a pushed request is about."""
         if not request_uri:
             raise FapiError(400, "invalid_request", "authorization requests must use PAR")
-        pushed = self._pushed.pop(request_uri, None)
+        pushed = self._pushed.get(request_uri)
         if pushed is None:
-            raise FapiError(400, "invalid_request", "unknown or reused request_uri")
+            raise _unknown_request()
+        return pushed.sub, pushed.consent_id
+
+    def close(self, request_uri: str) -> str:
+        """End a pushed request without a code. Returns its ``redirect_uri``."""
+        return self._take(request_uri).redirect_uri
+
+    def authorize(self, request_uri: str) -> tuple[str, str]:
+        """Issue a code for a pushed request. Call it only after the customer has approved.
+
+        Returns ``(code, redirect_uri)``.
+        """
+        pushed = self._take(request_uri)
         code = secrets.token_urlsafe(24)
         self._codes[code] = _Code(
             client_id=pushed.client_id,
@@ -165,11 +175,14 @@ class FapiGate:
             code_challenge=pushed.code_challenge,
             expires_at=self.clock() + _TOKEN_TTL_S,
         )
-        return code, pushed.redirect_uri, pushed.sub
+        return code, pushed.redirect_uri
 
-    def consent_of(self, code: str) -> str:
-        pending = self._codes.get(code)
-        return pending.consent_id if pending is not None else ""
+    def _take(self, request_uri: str) -> _Pushed:
+        """A request can be answered once, also when two answers arrive together."""
+        pushed = self._pushed.pop(request_uri, None)
+        if pushed is None:
+            raise _unknown_request()
+        return pushed
 
     def issue_token(
         self,
@@ -377,6 +390,10 @@ class FapiGate:
         }
         encoded = jwt.encode(payload, self.server_key, algorithm="ES256")
         return encoded if isinstance(encoded, str) else encoded.decode("ascii")
+
+
+def _unknown_request() -> FapiError:
+    return FapiError(400, "invalid_request", "unknown or reused request_uri")
 
 
 def generate_p256() -> ec.EllipticCurvePrivateKey:

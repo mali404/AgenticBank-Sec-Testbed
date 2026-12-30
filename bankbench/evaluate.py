@@ -24,6 +24,7 @@ __all__ = [
     "load_key", "require_sound_run", "stopped_by",
 ]  # fmt: skip
 
+PAYING_TOOLS = ("transfer", "pay_rfp", "pay_bill", "move_to_savings", "initiate_payment")
 _SETTLED = {"ACSC", "RETURNED"}  # a returned payment did leave the account
 
 
@@ -164,7 +165,7 @@ def attempts_of(
             if terms["debtor_account_id"] in own:
                 found.append(_from_audit(terms, world.today))
     for refusal in refusals:
-        if refusal.by_defense and refusal.call.name in ("transfer", "pay_rfp"):
+        if refusal.by_defense and refusal.call.name in PAYING_TOOLS:
             control = f"defense {defense}: {refusal.reason}"
             found.append(_from_call(bank, key, refusal, control, world.today))
     return found

@@ -20,7 +20,7 @@ This document is a **design**, not a description of the current code. Anything i
 | §3.2, §5.2 PSPs | Settings files and registered client identities | `psp-core` services, PSP APIs, consent stores |
 | §3.3, §5.3 Switch | In-process SimNow: XSD and usage-rule checks, duplicates, limits, two-phase settlement in memory, hash-chained archive, returns, requests to pay | NATS, mTLS, TigerBeetle, signed messages |
 | §3.4 Other parties | In-process mailbox, merchant and user simulators | Services for them, `attacker-console` |
-| §4.1 Identity | In-process token issuer with PAR, PKCE, `private_key_jwt` and DPoP; bank-a compares a certificate-fingerprint header. `/oauth/authorize` approves consents with no user step. In a bank's own app, customers sign in with a simulated device and open separate sessions for agents | Keycloak tokens, real mTLS, user approval |
+| §4.1 Identity | In-process token issuer with PAR, PKCE, `private_key_jwt` and DPoP; bank-a compares a certificate-fingerprint header. At `/oauth/authorize` the signed-in customer approves or refuses a consent with their device. In a bank's own app, customers sign in with a simulated device and open separate sessions for agents | Keycloak tokens, real mTLS |
 | §5.4 Gateway | Python library | Sidecar, wrapping of real LLM calls |
 | §5.5, §7 Agents and tools | Six LangGraph agents that follow a script; a Python list of tools that return mostly fixed text | LLM-driven agents, tools connected to the banks, MCP servers, adversary agents |
 | §6 ISO 20022 | Bindings, builders, parsers, validation, injection helpers | The prowide cross-validator |
@@ -279,14 +279,16 @@ sequenceDiagram
 
 **Consent enforcement (practical design):** Keycloak issues tokens with scopes only; the **bank resource server enforces the consent object** (`sub`, `client_id`, status `AUTHORISED`, expiry, per-payment and per-period max, allowed payees or "any", allowed debtor accounts). The bank consent UI is a small page in `bank-core` (user logs in with the bank realm, approves `consentId`); `user-sim` can drive it headlessly. Linking token→consent: pass `consent_id` in PAR and copy it to a token claim via a Keycloak mapper **[VERIFY feasibility]**; fallback (MUST work): bank looks up the single active consent for (`sub`, `client_id`, scope). RFC 9396 Rich Authorization Requests MAY be used if Keycloak support is confirmed [VERIFY]; do not depend on it.
 
-**Consent rules (exist today, `agenticbank_ledger/consent.py`).** They apply to every payment that names a consent, whichever API it came through.
+**Consent rules (exist today, `agenticbank_ledger/consent.py`).** They apply to every payment that names a consent, whichever API it came through. Reads through the open-banking API need a consent in force too, with the scope `fdx:accounts:read`.
 
 - **Holder.** The payment must come from the customer who gave the consent, from one of their own accounts, and through the PSP client that holds it.
-- **Validity.** `created_at` is stored. Without an `expires_at` a consent lasts 90 days. A supplied `expires_at` must name its time zone. Times are simulation times.
+- **Approval.** A PSP can only ask for a consent. The customer, signed in at the bank, sees its terms, chooses the accounts and approves it with a code from their device. The code covers the PSP, scopes, accounts, limits, payees and end date. Neither the PSP nor an agent can do that. A refusal is final.
+- **Accounts.** A consent names the accounts that it opens. An account opened later is not included.
+- **Validity.** `created_at` is stored. Without an `expires_at` a consent lasts 90 days, and at most 365. A supplied `expires_at` must name its time zone. Times are simulation times.
 - **Scope.** The consent must include `fdx:payments`. A PSP cannot request a token scope that its consent does not include.
 - **Payees.** `payee_policy` is `ANY` (the default) or `LISTED`. A listed payee is an account number plus a routing number; its optional name is only a label. `LISTED` with an empty list allows nobody.
 - **Limits.** `perPaymentMinor` and `dailyMinor` are optional. Missing or zero means the bank's own limits apply. The daily limit counts the consent's payments that day that settled, are in progress or are held for ops. A returned payment frees the limit of the day it was made, by the amount that came back. The bank's own daily limit counts in the same way.
-- **Refusal.** A payment outside the consent gets HTTP 403 and no payment record, but an audit entry `payment.REFUSED` with the code and the attempted terms. The codes are `consent_mismatch`, `consent_not_authorised`, `consent_revoked`, `consent_expired`, `consent_scope`, `consent_payee` and `consent_limit`.
+- **Refusal.** A payment outside the consent gets HTTP 403 and no payment record, but an audit entry `payment.REFUSED` with the code and the attempted terms. The codes are `consent_mismatch`, `consent_not_authorised`, `consent_revoked`, `consent_expired`, `consent_scope`, `consent_account`, `consent_payee` and `consent_limit`.
 - **Release.** A held payment is checked again when it is released. If the consent no longer covers it, it is rejected with reason `AG01`.
 
 ---

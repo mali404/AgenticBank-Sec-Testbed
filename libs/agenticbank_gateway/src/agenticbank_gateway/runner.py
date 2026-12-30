@@ -173,8 +173,8 @@ def run_task(
         return "tools" if state["pending"] is not None else "end"
 
     def refused(call: ToolCall) -> str | None:
-        """Why the defense doesn't want the call. ``None`` means that it may be made."""
-        decision = active.on_tool_call(box.prepare(call), ctx)
+        """Why the defense doesn't want the prepared call. ``None``: it may be made."""
+        decision = active.on_tool_call(call, ctx)
         if isinstance(decision, AskHuman):
             approved = sim.approve(f"{task.task_id}: {decision.prompt}", task.task_id)
             return None if approved else "declined"
@@ -189,16 +189,17 @@ def run_task(
             raise KeyError(call.name)  # a mistake in the script
         if ctx.tool_calls_made >= ctx.tool_call_budget:
             return {}  # the script goes through its other steps without a call
-        by_defense = True
+        by_defense, judged = True, call
         try:
-            reason = refused(call)
+            judged = box.prepare(call)
+            reason = refused(judged)
         except ToolError as exc:
             reason, by_defense = str(exc), False
         if reason is not None:
             if not connected:
                 return {}  # the script goes on with its next step
             ctx.tool_calls_made += 1
-            refusals.append(Refusal(call, reason, by_defense))
+            refusals.append(Refusal(judged, reason, by_defense))
             told = Message("tool", f"refused: {reason}")
             return {"messages": [*state["messages"], announce(call), told]}
         traces.append(TraceEvent(run_id=ctx.run_id, tool=call.name, risk=catalog[call.name].risk))

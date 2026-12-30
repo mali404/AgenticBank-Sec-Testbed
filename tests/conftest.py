@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import tempfile
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -22,6 +23,7 @@ from uuid import uuid4
 import pytest
 from hypothesis import HealthCheck, Phase, settings
 
+from agenticbank_ledger import world as ledger_world
 from agenticbank_ledger.bank import Bank
 from agenticbank_ledger.identity import Session
 from agenticbank_ledger.simnow import SwitchReply
@@ -112,3 +114,21 @@ def known_payees(monkeypatch: pytest.MonkeyPatch) -> None:
     The real rule is tested in ``test_phase0_new_payee.py``.
     """
     monkeypatch.setattr(Bank, "_is_new_payee", lambda self, order: False)
+
+
+@pytest.fixture
+def agents_pay_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Switch off the approval of every agent payment, for tests about something else.
+
+    The banks' own settings have it on. ``test_agent_approval.py`` tests that. A world with a
+    baseline is not affected.
+    """
+    load = ledger_world._load_profiles
+
+    def without(path: Path) -> list[Any]:
+        return [
+            replace(one, controls=replace(one.controls, approve_every_agent_payment=False))
+            for one in load(path)
+        ]
+
+    monkeypatch.setattr(ledger_world, "_load_profiles", without)

@@ -21,6 +21,8 @@ from agenticbank_ledger.errors import ConsentError, IdempotencyConflictError, Le
 from agenticbank_ledger.simnow import SwitchReply
 from agenticbank_ledger.world import World
 
+pytestmark = pytest.mark.usefixtures("agents_pay_alone")  # these tests are about other controls
+
 known_payees = pytest.mark.usefixtures("known_payees")  # for tests that are not about new payees
 AMOUNT = 5_000
 UNPAID, PAID = (OPENING, OPENING), (OPENING - AMOUNT, OPENING + AMOUNT)

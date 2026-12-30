@@ -18,7 +18,7 @@ profile:
 controls:
   approve_first_payment: true          # to each payee, whatever the amount and channel
   approve_large_agent_payments: true   # from step_up_threshold_minor
-  approve_every_agent_payment: false
+  approve_every_agent_payment: true
   lower_agent_limit: false
   payee_check: off
   payee_warning_to: customer           # no effect while payee_check is off

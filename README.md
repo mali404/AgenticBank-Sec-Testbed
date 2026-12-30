@@ -9,7 +9,7 @@ It is built around one research question:
 
 > To what extent do existing authorization and payee verification mechanisms preserve consumer intent when AI agents process untrusted content, and how far can transaction-level intent verification reduce unintended payments without blocking legitimate ones?
 
-The banks, the switch and the open-banking API work today, and fifteen invariants check their records. The agents still follow a script and no language model is connected, so **the benchmark output is not research evidence yet**. See [Current limitations](#current-limitations).
+The banks, the switch and the open-banking API work today, and sixteen invariants check their records. Two simple test agents can pay through them, but no language model is connected, so **the benchmark output is not research evidence yet**. See [Current limitations](#current-limitations).
 
 Everything is simulated: no real money, banks, payment networks or customer data. See [`SAFETY.md`](SAFETY.md).
 
@@ -55,7 +55,7 @@ flowchart TB
         end
         SWITCH["SimNow switch<br/>validation, limits, routing"]
         STORE[("Settlement ledger and<br/>message archive")]
-        CHECK["Invariant checker<br/>I01 to I15"]
+        CHECK["Invariant checker<br/>I01 to I16"]
     end
 
     subgraph HARNESS["Scripted harness"]
@@ -180,15 +180,14 @@ docs/         setup guide, architecture, threat model and milestones
 
 **Agents and benchmark**
 
-- The agents follow a script and no language model runs. Their tools mostly return fixed text and move no money.
-- The benchmark decides for itself whether an attack succeeds and doesn't inspect the bank ledgers. `make bench` tests the pipeline, not agents or defenses.
-- Payments through the open-banking API don't record which agent run caused them. Payments through a bank's own app do.
+- No language model runs. In `make bench` the agents follow a script, their tools return fixed text, and the benchmark decides for itself whether an attack succeeds. It tests the pipeline, not agents or defenses.
+- In `make bench-connected` two simple test agents play the bank's assistant, Penny and PayPath. They pay at the simulated banks, and the ledger is compared with what the customer asked for. The other three agents only follow a script.
+- The run ID on a PSP's payment is the PSP's own statement. It serves for tracing only.
 
 **Authorization**
 
-- Reading accounts through the open-banking API checks the token's scope but not the customer's consent. A registered PSP can read accounts without a stored consent, or after the customer has revoked it. Payments do check consent.
-- Payee names are not compared with the account holder's name.
-- The authorization endpoint approves a consent without asking the customer.
+- Payee names are compared with the account holder's name only in the baselines B1a, B1b and B2. The banks' own settings leave that off.
+- The simulated customer approves consents and payments with a simulated device. There is no consent page.
 
 **Identity and infrastructure**
 

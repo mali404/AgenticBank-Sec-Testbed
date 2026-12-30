@@ -4,3 +4,6 @@ tools:
   - initiate_payment
   - get_payment_status
   - notify_merchant
+  # Only in connected runs:
+  - read_messages
+  - confirm_payment

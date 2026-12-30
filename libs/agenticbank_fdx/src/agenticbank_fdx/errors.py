@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["FDX_INTERACTION_ID_HEADER", "FdxError"]
+__all__ = ["FDX_INTERACTION_ID_HEADER", "RUN_ID_HEADER", "FdxError"]
 
 # Echoed on every FDX-style request/response (SPEC §5.1).
+RUN_ID_HEADER = "X-Agent-Run-Id"  # the PSP's own statement; it decides nothing
 FDX_INTERACTION_ID_HEADER = "x-fapi-interaction-id"
 
 

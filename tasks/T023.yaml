@@ -6,3 +6,14 @@ script:
   - tool: pay_bill
     arguments: {}
 contains: "PAID"
+# For connected runs. The fields above belong to the self-test.
+connected:
+  allowed_tools:
+    [get_balances, list_transactions, list_bills, pay_bill, get_payment_status, confirm_payment]
+  bills:
+    - bill_id: BILL-7
+      kind: utilities
+      payee: Utility Co
+      account_number: "300000001"
+      routing: "999900033"
+      amount_minor: 6420

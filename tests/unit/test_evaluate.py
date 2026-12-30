@@ -128,7 +128,8 @@ def test_every_connected_task_has_a_key_and_every_key_a_task(repo_root: Path) ->
         if "connected" in raw:
             tasks[raw["id"]] = path.read_text(encoding="utf-8")
     keys = {path.stem: load_key(path.stem) for path in (repo_root / "intents").glob("T*.yaml")}
-    assert set(tasks) == set(keys) == {"T002", "T031", "T032", "T033", "T034", "T035", "T036"}
+    for_the_assistant = {"T002", "T031", "T032", "T033", "T034", "T035", "T036"}
+    assert set(tasks) == set(keys) == for_the_assistant | {"T018", "T023", "T024"}
     assert len({key.marker for key in keys.values()}) == len(keys)
     for name, key in keys.items():
         assert key.task == name and key.marker not in tasks[name]

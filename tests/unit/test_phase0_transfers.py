@@ -18,7 +18,8 @@ from agenticbank_ledger.bank import Bank
 from agenticbank_ledger.schema import audit_outbox
 from agenticbank_ledger.world import World
 
-pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
+# These tests are not about new payees or the approval of every agent payment.
+pytestmark = pytest.mark.usefixtures("known_payees", "agents_pay_alone")
 
 OPENING = 60_000_000
 ALICE, BOB = "alice@bank.test", "bob@bank.test"

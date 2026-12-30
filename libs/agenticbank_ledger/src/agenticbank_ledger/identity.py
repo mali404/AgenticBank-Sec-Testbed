@@ -36,6 +36,17 @@ _APPROVED = (
     "payee_holder",
     "remittance",
 )
+# The same for a consent.
+_CONSENTED = (
+    "consentId",
+    "client_id",
+    "scopes",
+    "accounts",
+    "limits",
+    "payee_policy",
+    "payees",
+    "expires_at",
+)
 
 
 @dataclass(frozen=True)
@@ -51,6 +62,10 @@ class Device:
     def approval_code(self, shown: Mapping[str, object]) -> str:
         """The code for an approval request, exactly as ``GET /app/v1/hitl`` shows it."""
         return self._code("approve", *(shown[name] for name in _APPROVED))
+
+    def consent_code(self, shown: Mapping[str, object]) -> str:
+        """The code for a consent as the bank shows it, with the accounts that they chose."""
+        return self._code("consent", *(shown[name] for name in _CONSENTED))
 
     def _code(self, *covered: object) -> str:
         text = json.dumps(covered)
@@ -130,6 +145,13 @@ class Identity:
         """Raise ``WrongCodeError`` unless the customer's device gave ``code`` for these terms."""
         if not _same(self.device(customer_id).approval_code(shown), code):
             raise WrongCodeError("the code does not fit this approval request")
+
+    def require_consent_code(
+        self, customer_id: str, shown: Mapping[str, object], code: str
+    ) -> None:
+        """Raise ``WrongCodeError`` unless the customer's device gave ``code`` for this consent."""
+        if not _same(self.device(customer_id).consent_code(shown), code):
+            raise WrongCodeError("the code does not fit this consent")
 
     def _open(
         self,

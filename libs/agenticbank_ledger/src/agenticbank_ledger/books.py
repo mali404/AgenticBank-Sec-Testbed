@@ -476,7 +476,7 @@ class BankBooks:
             select(payments, held_payments.c.remittance_json)
             .outerjoin(held_payments, held_payments.c.payment_id == payments.c.id)
             .where(
-                payments.c.direction.in_(("out", "internal")),
+                payments.c.direction.in_(("out", "internal", "own")),
                 payments.c.status.in_(("PENDING", "RELEASED")),
             )
             .order_by(payments.c.id)

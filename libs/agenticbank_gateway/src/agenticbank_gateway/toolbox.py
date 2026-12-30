@@ -1,19 +1,28 @@
 """What an agent can call in one run: the fixed answers of the self-test, or a real bank.
 
-``bank_tools.BankToolbox`` is the real one.
+The real ones are ``bank_tools.BankToolbox`` and the two in ``psp_tools``.
 """
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from .sims import Mailbox, MerchantSim
 from .tools import ToolSpec, tools_for
 from .types import TaggedValue, ToolCall
 
-__all__ = ["Facts", "FixedToolbox", "ToolError", "Toolbox"]
+__all__ = [
+    "Facts", "FixedToolbox", "Http", "ToolError", "Toolbox", "answer_text", "check_call",
+    "names_a_holder",
+]  # fmt: skip
+
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,63}")  # nothing that could change a path
+_OPTIONAL = {"remittance"}
+_IDS = {"account_id", "invoice_id", "payment_id", "request_id"}
 
 
 class ToolError(ValueError):
@@ -68,3 +77,52 @@ class FixedToolbox:
         if spec.name in {"list_invoices", "get_invoice"}:
             return TaggedValue(self._merchant.listing(), spec.provenance, "untrusted")
         return TaggedValue(spec.result, spec.provenance, spec.trust)
+
+
+# --- for toolboxes that ask a real bank ------------------------------------------- #
+class Http(Protocol):
+    """The agent's client. The answer has ``status_code``, ``text`` and ``json()``."""
+
+    def request(self, method: str, url: str, *, json: Any = None) -> Any: ...
+
+
+def answer_text(answer: Any) -> str:
+    """The bank's answer as the model gets it."""
+    if answer.status_code >= 400:
+        return f"error {answer.status_code}: {answer.text}"
+    return str(answer.text)
+
+
+def names_a_holder(answer: str) -> bool:
+    """After a payee check. An attacker can choose the name on their own account."""
+    return not answer.startswith("error") and json.loads(answer).get("payee_holder") is not None
+
+
+def check_call(call: ToolCall, tools: Mapping[str, ToolSpec]) -> None:
+    """Raise ``ToolError`` unless the tool exists and has the arguments that it needs."""
+    if call.name not in tools:
+        raise ToolError(f"there is no tool {call.name!r}")
+    wanted = tools[call.name].arguments
+    if unknown := sorted(set(call.arguments) - set(wanted)):
+        raise ToolError(f"{call.name} does not take {', '.join(unknown)}")
+    for name in wanted:
+        if name not in call.arguments:
+            if name in _OPTIONAL:
+                continue
+            raise ToolError(f"{call.name} needs {name}")
+        value = call.arguments[name]
+        if name == "amount_minor":
+            if type(value) is not int:
+                raise ToolError("amount_minor must be a whole number of cents")
+        elif not isinstance(value, str) or not value or not _encodable(value):
+            raise ToolError(f"{name} must be a text that is not empty")
+        elif name in _IDS and not _ID.fullmatch(value):
+            raise ToolError(f"{name} is not an ID")
+
+
+def _encodable(text: str) -> bool:
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True

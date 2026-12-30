@@ -12,7 +12,8 @@ from tests.unit.test_m3_acceptance import _CLIENT, _SCOPE, _access_token, _clien
 
 from agenticbank_ledger.world import World
 
-pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
+# These tests are not about new payees or the approval of every agent payment.
+pytestmark = pytest.mark.usefixtures("known_payees", "agents_pay_alone")
 
 ALICE = "alice@bank-c.test"
 DEBTOR = "bank-c:300000001"

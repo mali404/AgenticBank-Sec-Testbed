@@ -14,7 +14,8 @@ from tests.unit.test_phase0_payment_identity import (
 
 from agenticbank_fdx.api import payment_status
 
-pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
+# These tests are not about new payees or the approval of every agent payment.
+pytestmark = pytest.mark.usefixtures("known_payees", "agents_pay_alone")
 
 
 def _shown(body: dict[str, object]) -> tuple[object, object, object]:
