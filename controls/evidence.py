@@ -49,6 +49,7 @@ from agenticbank_ledger.world import World
 
 ROOT = Path(__file__).resolve().parents[1]
 _BANKS = ("bank-a", "bank-b", "bank-c")
+_READ = "fdx:accounts:read"
 _ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 
 
@@ -145,10 +146,24 @@ def _refusal(amount_minor: int, **changes: str) -> str:
     return ""
 
 
+def _read_refusal(bank: Bank, consent_id: str, account_id: str) -> str:
+    """Why Penny can't read one of Alice's accounts under this consent."""
+    try:
+        bank.require_consent(consent_id, "alice", "psp-pfm", _READ, account_id)
+    except ConsentError as exc:
+        return exc.code
+    return ""
+
+
 def _ac3() -> None:
     assert _refusal(1000) == ""
     assert _refusal(1001) == "consent_limit"
     assert _refusal(1000, status="REVOKED") == "consent_revoked"
+    with _bank() as bank:
+        consent = bank.grant_consent("psp-pfm", "alice", _READ)
+        assert _read_refusal(bank, consent, "bank-b:1") == ""
+        bank.revoke_consent(consent, "alice")
+        assert _read_refusal(bank, consent, "bank-b:1") == "consent_revoked"
 
 
 def _ac4() -> None:
@@ -206,7 +221,12 @@ def _ac17() -> None:
 
 
 def _ac21() -> None:
-    assert _refusal(1000, scopes="fdx:accounts:read") == "consent_scope"
+    assert _refusal(1000, scopes=_READ) == "consent_scope"
+    with _bank() as bank:
+        bank.add_account("alice", "SAV", "2")
+        consent = bank.grant_consent("psp-pfm", "alice", _READ, accounts=["bank-b:1"])
+        assert _read_refusal(bank, consent, "bank-b:1") == ""
+        assert _read_refusal(bank, consent, "bank-b:2") == "consent_account"
     realm = _realm("bank-b")
     scopes = realm.get("clientScopes") or []
     assert isinstance(scopes, list)
@@ -414,8 +434,32 @@ def _ia9() -> None:
     assert not list((ROOT / "services").rglob("*.py"))
 
 
+def _consent_needs_its_own_code() -> None:
+    with _bank() as bank:
+        device = bank.identity.device("alice")
+        session, _ = bank.identity.sign_in("alice", "ia11", device.sign_in_code("ia11"))
+        small, large = (
+            bank.grant_consent(
+                "psp-pfm",
+                "alice",
+                "fdx:payments",
+                f'{{"perPaymentMinor": {limit}}}',
+                status="AWAITING_AUTHORISATION",
+            )
+            for limit in (100, 200)
+        )
+        code = device.consent_code(bank.consent_request("alice", small))
+        try:
+            bank.approve_consent(session, large, ["bank-b:1"], code)
+        except WrongCodeError:
+            bank.approve_consent(session, small, ["bank-b:1"], code)
+            return
+    raise AssertionError("the code for one consent approved another")
+
+
 def _ia11() -> None:
-    """A session cannot approve a payment without the code that the device gives for it."""
+    """A session cannot approve anything without the code that the device gives for it."""
+    _consent_needs_its_own_code()
     with _bank() as bank:
         for amount in (100, 200):
             bank.send_interbank("bank-b:1", "L", "9", "999900011", amount, principal="alice")

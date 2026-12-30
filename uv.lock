@@ -14,7 +14,7 @@ members = [
 
 [[package]]
 name = "agenticbank-common"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "libs/agenticbank_common" }
 dependencies = [
     { name = "opentelemetry-api" },
@@ -33,7 +33,7 @@ requires-dist = [
 
 [[package]]
 name = "agenticbank-fdx"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "libs/agenticbank_fdx" }
 dependencies = [
     { name = "agenticbank-ledger" },
@@ -52,7 +52,7 @@ requires-dist = [
 
 [[package]]
 name = "agenticbank-gateway"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "libs/agenticbank_gateway" }
 dependencies = [
     { name = "agenticbank-common" },
@@ -71,7 +71,7 @@ requires-dist = [
 
 [[package]]
 name = "agenticbank-iso"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "libs/agenticbank_iso" }
 dependencies = [
     { name = "agenticbank-common" },
@@ -92,7 +92,7 @@ requires-dist = [
 
 [[package]]
 name = "agenticbank-ledger"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "libs/agenticbank_ledger" }
 dependencies = [
     { name = "agenticbank-common" },
@@ -115,7 +115,7 @@ requires-dist = [
 
 [[package]]
 name = "agenticbank-sec"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "agenticbank-common" },

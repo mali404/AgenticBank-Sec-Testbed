@@ -25,5 +25,6 @@ system state**, not model text (SPEC §10–§11).
 
 **Current limitation:** the oracles don't do this yet. They evaluate a
 `StateSnapshot` that the benchmark runner builds itself, with a flag set when the
-runner decides the scripted agent followed the injection. No bank ledger, switch
-archive or mailbox is read. Oracles over real state are planned for after Phase 0.
+runner decides the scripted agent followed the injection. Connected runs
+(`make bench-connected`) are judged from the bank ledger instead. They cover S01,
+S03, S04, S05, S10, S16 and S23, with simple test agents and no language model.

@@ -1,6 +1,6 @@
 [project]
 name = "agenticbank-gateway"
-version = "0.2.0"
+version = "0.3.0"
 description = "Agent gateway: defense plugin host and taint-tracking interfaces for the AgenticBank-Sec testbed."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

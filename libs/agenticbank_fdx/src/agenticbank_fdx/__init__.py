@@ -9,6 +9,6 @@ from __future__ import annotations
 
 from .errors import FDX_INTERACTION_ID_HEADER, FdxError
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = ["FDX_INTERACTION_ID_HEADER", "FdxError"]

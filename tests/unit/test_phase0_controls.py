@@ -58,10 +58,13 @@ def _any_budget(**fields: Any) -> RunContext:
 _BROKEN: list[tuple[str, object, str, Callable[..., object]]] = [
     ("AC-3", evidence, "check_consent", _nothing),
     ("AC-21", evidence, "check_consent", _nothing),
+    ("AC-3", Bank, "require_consent", _nothing),
+    ("AC-21", Bank, "require_consent", _nothing),
     ("AU-8", Bank, "_ts", lambda _: "2026-01-01T00:00:00"),
     ("IA-3", FapiGate, "check_resource", _nothing),
     ("IA-8", Identity, "session", lambda *_: Session("S", "alice", "app", None, "")),
     ("IA-11", Identity, "require_approval_code", _nothing),
+    ("IA-11", Identity, "require_consent_code", _nothing),
     ("IR-4", Bank, "freeze_account", _nothing),
     ("IR-4", Bank, "request_return", _rejected),
     ("IR-4", Bank, "revoke_consent", _nothing),

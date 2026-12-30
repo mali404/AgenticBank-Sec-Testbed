@@ -55,7 +55,7 @@ from .parsers import (
 from .usage_rules import UsageRuleValidator
 from .validate import Issue, ValidationResult, validate_xsd
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "ENVELOPE_NS",

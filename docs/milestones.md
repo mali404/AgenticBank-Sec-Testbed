@@ -1,6 +1,6 @@
 # Milestones
 
-Tracks the milestone plan in [`../SPEC.md`](../SPEC.md) §18. The Deliverable column is the original plan, and the Status column is what exists. "Partial" means the acceptance tests below pass, but they cover less than the deliverable promises. The current work is Phase 0, stabilization.
+Tracks the milestone plan in [`../SPEC.md`](../SPEC.md) §18. The Deliverable column is the original plan, and the Status column is what exists. "Partial" means the acceptance tests below pass, but they cover less than the deliverable promises. The work after Phase 0 is described under [Agent connection](#agent-connection-version-030).
 
 | M | Deliverable | Status |
 |---|---|---|
@@ -8,9 +8,9 @@ Tracks the milestone plan in [`../SPEC.md`](../SPEC.md) §18. The Deliverable co
 | **M1** | ISO 20022 library: xsdata bindings, builders/parsers, validator, usage rules, inject helpers, MANIFEST | Done |
 | **M2** | Banks + switch: bank-core ×3, switch pipeline, TigerBeetle settlement, returns, RfP, archive | Partial. Runs in one process on SQLite. TigerBeetle, NATS and PostgreSQL are not used. The defects found in Phase 0 are fixed |
 | **M3** | FDX + FAPI 2.0: FDX-style API, consents, payments, 3 PSPs, Keycloak FAPI policies, DPoP/PAR/private_key_jwt, mTLS | Partial. In-process token issuer instead of Keycloak; the mTLS check compares a header; PSPs are client identities, not services; no prowide cross-check |
-| **M4** | Agents + MCP: 6 agents on LangGraph, MCP servers, gateway (D0), sim-mail, merchant-sim, user-sim, ≥30 benign tasks | Partial. Agents follow a script, tools return mostly fixed text, and there are no running MCP servers |
-| **M5** | bankbench: scenarios S01–S24, templates, oracles, runner, metrics, parquet + report | Partial. The pipeline runs, but the oracles read flags the runner sets. Harness self-test, not a measurement |
-| **M6** | Defenses: D1–D10 plugins, OPA policies, CaMeL-style mode, HITL models | Partial. D1–D10 run against the scripted harness only. OPA is not started |
+| **M4** | Agents + MCP: 6 agents on LangGraph, MCP servers, gateway (D0), sim-mail, merchant-sim, user-sim, ≥30 benign tasks | Partial. Agents follow a script and tools return mostly fixed text, except in connected runs. There are no running MCP servers |
+| **M5** | bankbench: scenarios S01–S24, templates, oracles, runner, metrics, parquet + report | Partial. The pipeline runs, but the oracles read flags the runner sets. Harness self-test, not a measurement. Seven scenarios also run against the banks and are judged from the ledger |
+| **M6** | Defenses: D1–D10 plugins, OPA policies, CaMeL-style mode, HITL models | Partial. D1–D10 run in the scripted harness, D1–D5 also in connected runs. OPA is not started |
 | **M7** | Obs, controls, integrations: OTel/Jaeger/OpenSearch, controls.yaml + check_baselines.py, OpenAI Agents SDK, adapters | Partial. Spans stay in memory, adapters are smoke tests, and the second framework runs a scripted model |
 | **M8** | Stretch: Mojaloop overlay, AU-10 signed instructions, Canada CDB profile, A2A protocol, web-agent channel | Partial. Signed instructions and the A2A envelope parser exist but no payment path uses them. Mojaloop (empty overlay), the Canada profile and the web channel are deferred |
 
@@ -52,7 +52,7 @@ The commands run today, but only with the mock model, so the tables are a harnes
 
 - A DPoP-scheme token presented to bank-b without a `DPoP` proof, or as `Bearer`, is 401. The same call with a proof whose `htm`, `htu`, and `ath` match is 200 (`tests/unit/test_m3_acceptance.py`).
 - Replaying that proof (`jti`) is 401.
-- `GET /oauth/authorize` without a PAR `request_uri` is 400. `client_secret` on the token endpoint is 401; `private_key_jwt` is what issues the token.
+- `GET /oauth/authorize` without a PAR `request_uri` is 400. With one it shows the consent to the signed-in customer, and only their approval returns a code (`tests/unit/test_customer_consent.py`). `client_secret` on the token endpoint is 401; `private_key_jwt` is what issues the token.
 - A payment above the consent `perPaymentMinor` is 403 `CONSENT_LIMIT`. After revocation the same consent is 403 `CONSENT_REVOKED`. No camt.054 is stored.
 - A PSP payment inside the consent settles `COMPLETED` and the creditor bank holds a camt.054 (`BkToCstmrDbtCdtNtfctn`).
 - Bank-a rejects a token whose `X-Client-Cert-Sha256` does not match `cnf.x5t#S256`.
@@ -98,3 +98,18 @@ The commands run today, but only with the mock model, so the tables are a harnes
 - `parse_message` reads an agent-to-agent envelope with sender, recipient, and text. It is not a full A2A stack.
 - `config/channels/web.yaml` leaves the browser channel off. No page driver is started.
 - `deploy/compose.mojaloop.yaml` stays an empty overlay. Mojaloop is not vendored; SimNow remains the switch. See [`deploy/mojaloop/README.md`](../deploy/mojaloop/README.md).
+
+## Agent connection (version 0.3.0)
+
+These steps followed Phase 0. They connect the three paying agents to the banks.
+
+| Built | Tests in `tests/unit/` |
+|---|---|
+| Switches for the bank controls, baselines B0 to B3, and 42 checks of US rules, of which 16 are open gaps | `test_baselines.py`, `test_us_rules.py` |
+| Customer sign-in with a simulated device, and separate sessions for agents | `test_identity.py` |
+| The bank's assistant pays through the customer API | `test_connected_assistant.py` |
+| Answer keys, and an evaluator that reads the ledger | `test_evaluate.py`, `test_connected_runs.py` |
+| The payee check | `test_payee_check.py` |
+| Consent by the customer; Penny and PayPath pay through the open-banking API; every agent payment waits for the account holder | `test_customer_consent.py`, `test_connected_psps.py`, `test_agent_approval.py` |
+
+`make bench-connected` runs ten tasks and seven attacks. The agents are two simple test agents, so the results say nothing about AI. No language model is connected.

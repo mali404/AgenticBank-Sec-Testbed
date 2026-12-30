@@ -4,11 +4,11 @@ title: "AgenticBank-Sec Testbed"
 abstract: >-
   A fully simulated, reproducible US-style open-banking and instant-payments
   ecosystem, built to study prompt-injection and agent-security attacks and
-  defenses. In this version the agents and the benchmark are a scripted
-  self-test. LLM agents and ground-truth oracles are planned.
+  defenses. In this version simple test agents pay at the simulated banks, and
+  the outcome is read from the bank ledgers. LLM agents are planned.
 type: software
-version: 0.2.0
-date-released: "2026-12-27"
+version: 0.3.0
+date-released: "2026-12-30"
 license: Apache-2.0
 authors:
   - family-names: Ali
