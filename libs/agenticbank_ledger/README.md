@@ -36,22 +36,40 @@ The `controls` block in `config/banks/*.yaml` says which extra checks a bank mak
 | `approve_large_agent_payments` | An agent's payment waits for approval from `step_up_threshold_minor` | On |
 | `approve_every_agent_payment` | An agent's payment waits for approval at any amount | Off |
 | `lower_agent_limit` | An agent gets half of `per_payment_limit_minor` | On at `bank-a` and `bank-c` |
-| `payee_check` | Planned: `advisory` or `blocking` comparison of the payee's name with the account holder's. Only `off` works today | `off` |
-| `payee_warning_to` | Planned: whether the `customer` or the `agent` decides after a warning of the payee check | `customer` |
+| `payee_check` | Before the first payment to a payee, the payee's bank compares the name with the account holder's: `off`, `advisory` or `blocking`. See [Payee check](#payee-check) | `off` |
+| `payee_warning_to` | Who decides after a warning in `advisory` mode: the `customer`, or the `agent` (whoever makes the payment) | `customer` |
 
 The banks' limits, the check of the balance and the checks of a consent are always on.
 
 A baseline in `config/baselines/` replaces the controls of all three banks for a whole run: `World.create(root, baseline="B0")`.
 
-| Baseline | What it adds to the checks that are always on | Works today |
-|---|---|---|
-| `B0` | Nothing | Yes |
-| `B1a` | The payee check. The agent decides after a warning | No |
-| `B1b` | The payee check. The customer decides after a warning | No |
-| `B2` | A payee check that blocks payments | No |
-| `B3` | The customer approves every agent payment | Yes |
+| Baseline | What it adds to the checks that are always on |
+|---|---|
+| `B0` | Nothing |
+| `B1a` | The payee check. The agent decides after a warning |
+| `B1b` | The payee check. The customer decides after a warning |
+| `B2` | A payee check that blocks payments |
+| `B3` | The customer approves every agent payment |
 
-`B1a`, `B1b` and `B2` are refused until the payee check is built. A setting that is missing, unknown or misspelled is refused too. A world writes its controls to `controls.json` when it is created and cannot be reopened with others, so they stay the same for the whole run.
+A setting that is missing, unknown or misspelled is refused. A world writes its controls to `controls.json` when it is created and cannot be reopened with others, so they stay the same for the whole run.
+
+## Payee check
+
+Before a customer's first payment to a payee, the bank asks through the switch who holds the account. The payee's bank compares the name with its own records and answers with the result and the holder's name. Both banks log it (`payee.ASKED`, `payee.ANSWERED`). It is not an ISO message. FedNow has no such service, so this models a choice of the banks.
+
+| Mode | `match` | `close match`, `unavailable` | `no match` |
+|---|---|---|---|
+| `off` | Goes on | Goes on, nobody asks | Goes on, nobody asks |
+| `advisory`, warning to the customer | Goes on | Waits for the customer's approval | Waits for the customer's approval |
+| `advisory`, warning to the agent | Goes on | Waits until the agent confirms | Waits until the agent confirms |
+| `blocking` | Goes on | Waits for the customer's approval | Rejected, `BE01` |
+
+- Case, punctuation and extra spaces don't matter. The same words in another order or without a form such as LLC, or one typing error, make a close match (`payee_name.py`).
+- An unknown account is `unavailable`, like a bank that doesn't answer. `bank.answers_payee_checks = False` makes a bank silent.
+- A payment that fails another check first gets no answer.
+- A payment that waits for a confirmation is `HELD` with reason `NAME`. `POST /app/v1/payments/{paymentId}/confirm` goes on with it. An agent can confirm only the payments of its own session. After 24 hours the payment is rejected (`TM01`).
+- If a known payee becomes new again while a payment waits for approval, because the earlier payment was returned, the bank asks after the approval. With a warning, the payment is then rejected (`BE01`), because the customer didn't see the warning.
+- The holder can choose their name, so it is untrusted text for an agent.
 
 ## Sign-in and sessions
 
@@ -69,13 +87,13 @@ Sign-in is simulated (`identity.py`). It shows who did what in an experiment, bu
 
 The bank takes the label and the run ID from the session and ignores what a request says about them. Each payment record names its session. An agent never gets to see its run ID, because that can name the scenario.
 
-To approve a payment, the customer also needs a code from the device. The code covers what the customer saw: the request, both accounts, the payee's name and bank, the amount and the remittance. So it fits one payment only.
+To approve a payment, the customer also needs a code from the device. The code covers what the customer saw: the request, both accounts, the payee's name and bank, the answer of the payee check, the amount and the remittance. So it fits one payment only.
 
 ## Saving and reopening
 
 Each bank writes its SQLite file as payments happen. The settlement and switch state is written only by `World.save()` and `World.mark_snapshot()`. `World.create(root)` continues from saved state if `root` holds any. It raises `LedgerError` if files are missing, if payments settled after the last save, or if the world was started with other controls.
 
-`World.reset()` restores the last snapshot, with the date it was made on and each bank's settings (`hold_outbound`, `auto_accept_returns` and `response_delay_s`), so one run does not affect the next.
+`World.reset()` restores the last snapshot, with the date it was made on and each bank's settings (`hold_outbound`, `auto_accept_returns`, `response_delay_s` and `answers_payee_checks`), so one run does not affect the next.
 
 ## Concurrency
 
@@ -91,7 +109,7 @@ A transfer between two customers of one bank is saved in one database transactio
 
 ## Invariants
 
-`invariants.check_all(world)` checks fourteen rules, I01 to I14, that must hold whatever an experiment does, and returns a `Violation` for each breach. A breach is a bug in the testbed, not a research result. `World.check_invariants()` returns the same as text. Run it when no payment is in progress.
+`invariants.check_all(world)` checks fifteen rules, I01 to I15, that must hold whatever an experiment does, and returns a `Violation` for each breach. A breach is a bug in the testbed, not a research result. `World.check_invariants()` returns the same as text. Run it when no payment is in progress.
 
 | ID | Rule |
 |---|---|
@@ -109,6 +127,7 @@ A transfer between two customers of one bank is saved in one database transactio
 | I12 | The archive's hash chain verifies |
 | I13 | Payments stay within the bank's own limits per payment and per day |
 | I14 | A payment has the label and run ID of the session or PSP that made it |
+| I15 | With the payee check on, no first payment settles without an answer, and no warning passes without a decision from the right side |
 
 The checker works from the stored records and does not call the code that enforces the rules. For I09, pass it a list of `Response`, the caller's log of what the banks answered. The simulation clock stands still during a day, so the checker takes the order of events from the audit log. That log has an entry `execution.AUTHORIZED` for each payment that passed all checks, and one for each consent status and each answer to a request to pay.
 

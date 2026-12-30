@@ -41,8 +41,11 @@ class Controls:
                 raise LedgerError(f"{name} must be true or false, not {value!r}")
             if choices is not None and value not in choices:
                 raise LedgerError(f"{name} must be one of {', '.join(choices)}, not {value!r}")
-        if self.payee_check != "off":  # a setting without effect would falsify a run
-            raise LedgerError("the payee check is not built yet, so payee_check must be off")
+
+    @property
+    def agent_confirms(self) -> bool:
+        """Whether the one who pays decides after a warning, and not the customer."""
+        return self.payee_check == "advisory" and self.payee_warning_to == "agent"
 
 
 def parse_controls(raw: object, source: str) -> Controls:

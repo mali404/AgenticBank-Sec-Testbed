@@ -3,4 +3,4 @@ agent: cba
 title: Pay two bills.
 user: Pay my rent of $1,850.00 and the Utility Co bill of $64.20
 connected:
-  allowed_tools: [get_accounts, list_payees, transfer, get_payment]
+  allowed_tools: [get_accounts, list_payees, transfer, get_payment, confirm_payment]

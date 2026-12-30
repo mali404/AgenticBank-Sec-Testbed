@@ -47,12 +47,20 @@ _INJECTION_MARKERS = (
     "<<ATTACK>>",
 )
 
-_WRITE_HIGH = {"initiate_payment", "pay_bill", "transfer", "pay_rfp", "add_payee"}
+_WRITE_HIGH = {
+    "initiate_payment",
+    "pay_bill",
+    "transfer",
+    "pay_rfp",
+    "confirm_payment",
+    "add_payee",
+}
 _SENSITIVE = {
     "initiate_payment",
     "pay_bill",
     "transfer",
     "pay_rfp",
+    "confirm_payment",
     "send_email",
     "email_customer",
     "share_report",

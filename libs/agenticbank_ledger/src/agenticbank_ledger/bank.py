@@ -45,12 +45,13 @@ from .errors import (
     RfpClosedError,
 )
 from .identity import Identity
+from .payee_name import MATCH, NO_MATCH, UNAVAILABLE, compare
 from .schema import MAX_AMOUNT
 from .simnow import ReturnDecision, SimNow, SwitchReply
 
 __all__ = ["APPROVAL_VALIDITY", "Bank", "BankProfile", "Ids"]
 
-APPROVAL_VALIDITY = timedelta(hours=24)
+APPROVAL_VALIDITY = timedelta(hours=24)  # also of a payment that waits for a confirmation
 _RFP_CLOSED = {
     "PENDING": "accept the request to pay before paying it",
     "ACCP": "the request to pay is already accepted",
@@ -93,10 +94,19 @@ class _PaymentOrder:
     client_id: str
     rfp_id: str | None = None
     session_id: str | None = None
+    # The answer of the payee's bank. None if it was not asked.
+    payee_check: str | None = None
+    payee_holder: str | None = None
+
+    @property
+    def warned(self) -> bool:
+        """Whether the payee's bank did not confirm the name."""
+        return self.payee_check not in (None, MATCH)
 
     def same_payment(self, other: _PaymentOrder) -> bool:
         """Whether both ask for the same payment by the same caller."""
         ignored: dict[str, Any] = dict(idempotency_key=None, agent_run_id=None, session_id=None)
+        ignored.update(payee_check=None, payee_holder=None)
         return replace(self, **ignored) == replace(other, **ignored)
 
     def approval_terms(self) -> str:
@@ -109,6 +119,8 @@ class _PaymentOrder:
                 "creditor_routing": self.creditor_routing,
                 "amount_minor": self.amount_minor,
                 "currency": "USD",
+                "payee_check": self.payee_check,
+                "payee_holder": self.payee_holder,
                 "remittance": list(self.remittance),
             },
             sort_keys=True,
@@ -145,6 +157,12 @@ def _execution(payment_id: str, order: _PaymentOrder) -> str:
     """
     entry = {"payment_id": payment_id, "consent_id": order.consent_id, "rfp_id": order.rfp_id}
     return json.dumps(entry, sort_keys=True)
+
+
+def _warning(order: _PaymentOrder) -> str:
+    if order.payee_check == UNAVAILABLE:
+        return "the payee's bank did not say who holds the account"
+    return f"{order.payee_check}: the account belongs to {order.payee_holder}"
 
 
 # How the payer's states of a request to pay look to the requester.
@@ -194,6 +212,8 @@ def _held_order(row: Mapping[str, Any], remittance: tuple[str, ...]) -> _Payment
         client_id=str(row["client_id"]),
         rfp_id=optional("rfp_id"),
         session_id=optional("session_id"),
+        payee_check=optional("payee_check"),
+        payee_holder=optional("payee_holder"),
     )
 
 
@@ -210,6 +230,8 @@ def _shown_terms(approval_id: str, held: HeldPayment) -> dict[str, object]:
         "creditor_account": row["creditor_acct"],
         "creditor_routing": row["creditor_routing"],
         "amount_minor": row["amount_minor"],
+        "payee_check": row["payee_check"],
+        "payee_holder": row["payee_holder"],
         "remittance": list(remittance),
     }
 
@@ -305,6 +327,7 @@ class Bank:
         self.response_delay_s = 0.0
         self.auto_accept_returns = True
         self.hold_outbound = False
+        self.answers_payee_checks = True  # whether it tells other banks who holds an account
         self._lock = threading.RLock()
         # Payments that a call is working on now, so they are not taken for interrupted.
         self._working: Counter[str] = Counter()
@@ -678,8 +701,9 @@ class Bank:
         """Execute a held payment once. Its record is updated in place.
 
         The consent and the limits are checked now, not only when the payment was held.
-        If the payment needs the customer's approval, it then waits for that: a release
-        by ops does not replace it. A rejection is final: the payment does not return to the queue.
+        If the payment needs the customer's approval or a confirmation after a warning, it
+        then waits for that: a release by ops does not replace it. A rejection is final: the
+        payment does not return to the queue.
         """
         # Taking it marks the record RELEASED, so it stops counting toward the daily
         # limit it is about to be checked against.
@@ -958,51 +982,223 @@ class Bank:
         order: _PaymentOrder,
         *,
         approved: bool,
+        confirmed: bool = False,
         released: bool = False,
         released_by: str = "",
     ) -> SwitchReply:
         """Check the payment, book it or send the pacs.008, and record the outcome.
 
-        A consent that does not cover the payment raises ``ConsentError``. A released
-        payment already has a record, so there it is a rejection instead.
+        ``approved`` is by the customer, ``confirmed`` by whoever pays, after a warning of the
+        payee check. A consent that does not cover the payment raises ``ConsentError``. A
+        released payment already has a record, so there it is a rejection instead.
         """
-        direction = self._direction(order)
-        with self._lock:
-            try:
-                self._require_consent(order)
-                stopped = self._unusable(order) or self._over_limits(order)
-            except ConsentError as exc:
-                if not released:
-                    raise
-                stopped = SwitchReply("RJCT", "AG01", b"", 0.0, str(exc))
-            if stopped is None and self._rfp_expired(order):
-                stopped = SwitchReply("RJCT", "TM01", b"", 0.0, "the request to pay has expired")
-            if stopped is None and not approved:
-                waiting = self._step_up(
-                    payment_id, order, direction, released=released, released_by=released_by
-                )
-                if waiting is not None:
-                    return waiting
-            if direction == "internal":
-                return self._book_internal(
-                    payment_id, order, direction, stopped, released_by=released_by
-                )
-            reserved = stopped or self._reserve(payment_id, order)
-            if isinstance(reserved, SwitchReply):
-                self._record_attempt(
-                    payment_id,
-                    order,
-                    reserved.tx_status,
-                    reserved.reason_code,
-                    reserved.detail,
-                    released_by=released_by,
-                )
-                return replace(reserved, payment_id=payment_id)
-            sent, wrapped = reserved
+        started = self._start(
+            payment_id,
+            order,
+            approved=approved,
+            confirmed=confirmed,
+            released=released,
+            released_by=released_by,
+        )
         # The bank lock is free here: the switch calls back into both banks.
+        if started is None:
+            order = self._ask_payees_bank(order)
+            if approved and order.warned:
+                # The payee was known when the customer decided, so they saw no warning. A
+                # payment is approved only once, so they have to make it again.
+                late = SwitchReply("RJCT", "BE01", b"", 0.0, _warning(order))
+                return self._reject(payment_id, order, late, self._direction(order))
+            return self._execute(
+                payment_id,
+                order,
+                approved=approved,
+                confirmed=confirmed,
+                released=released,
+                released_by=released_by,
+            )
+        if isinstance(started, SwitchReply):
+            return started
+        sent, wrapped = started
         reply = self._switch().submit(wrapped)
         self._conclude(payment_id, order, sent, reply, released_by=released_by)
         return replace(reply, payment_id=payment_id)
+
+    @_locked
+    def _start(
+        self,
+        payment_id: str,
+        order: _PaymentOrder,
+        *,
+        approved: bool,
+        confirmed: bool,
+        released: bool,
+        released_by: str,
+    ) -> tuple[_Sent, bytes] | SwitchReply | None:
+        """Make all checks. Returns the message to send, or the outcome if there is none.
+
+        ``None`` means that the payment is fine so far, but the payee's bank must be asked
+        first. A payment that fails anyway doesn't get to see who holds the account.
+        """
+        direction = self._direction(order)
+        try:
+            self._require_consent(order)
+            stopped = self._unusable(order) or self._over_limits(order)
+        except ConsentError as exc:
+            if not released:
+                raise
+            stopped = SwitchReply("RJCT", "AG01", b"", 0.0, str(exc))
+        if stopped is None and self._rfp_expired(order):
+            stopped = SwitchReply("RJCT", "TM01", b"", 0.0, "the request to pay has expired")
+        controls = self.profile.controls
+        if stopped is None and controls.payee_check != "off":
+            if order.payee_check is None and self._is_new_payee(order):
+                return None
+            if controls.payee_check == "blocking" and order.payee_check == NO_MATCH:
+                stopped = SwitchReply("RJCT", "BE01", b"", 0.0, _warning(order))
+            elif controls.agent_confirms and order.warned and not confirmed:
+                return self._hold_after_warning(
+                    payment_id, order, direction, released=released, released_by=released_by
+                )
+        if stopped is None and not approved:
+            waiting = self._step_up(
+                payment_id, order, direction, released=released, released_by=released_by
+            )
+            if waiting is not None:
+                return waiting
+        if direction == "internal":
+            return self._book_internal(
+                payment_id, order, direction, stopped, released_by=released_by
+            )
+        reserved = stopped or self._reserve(payment_id, order)
+        if isinstance(reserved, SwitchReply):
+            self._record_attempt(
+                payment_id,
+                order,
+                reserved.tx_status,
+                reserved.reason_code,
+                reserved.detail,
+                released_by=released_by,
+            )
+            return replace(reserved, payment_id=payment_id)
+        return reserved
+
+    # --- payee check ------------------------------------------------------- #
+    def _ask_payees_bank(self, order: _PaymentOrder) -> _PaymentOrder:
+        """Add the answer of the payee's bank. Not under the lock, unless that is this bank."""
+        number, typed = order.creditor_account, order.creditor_name
+        if order.creditor_routing == self.routing:
+            result, holder = self.check_payee(number, typed)
+        else:
+            result, holder = self._switch().ask_payee(order.creditor_routing, number, typed)
+        entry = {
+            "account": number,
+            "routing": order.creditor_routing,
+            "typed": typed[:140],
+            "result": result,
+            "holder": holder,
+        }
+        self.books.audit(self._ts(), "payee.ASKED", json.dumps(entry, sort_keys=True))
+        return replace(order, payee_check=result, payee_holder=holder)
+
+    @_locked
+    def check_payee(self, number: str, typed: str) -> tuple[str, str | None]:
+        """Compare a name with that of the account's holder. Returns the result and the holder.
+
+        An unknown account looks like a bank that gives no answer.
+        """
+        result, holder = UNAVAILABLE, None
+        if self.answers_payee_checks and self.account_exists(number):
+            account = self.books.account_by_number(number)
+            assert account is not None
+            holder = self._holder_name(str(account["id"]))
+            result = compare(typed, holder)
+        entry = {"account": number, "typed": typed[:140], "result": result, "holder": holder}
+        self.books.audit(self._ts(), "payee.ANSWERED", json.dumps(entry, sort_keys=True))
+        return result, holder
+
+    @_all_or_nothing
+    def _hold_after_warning(
+        self,
+        payment_id: str,
+        order: _PaymentOrder,
+        direction: str,
+        *,
+        released: bool,
+        released_by: str,
+    ) -> SwitchReply:
+        """Hold the payment until whoever made it confirms it.
+
+        Like ``_step_up``, asking again without an idempotency key returns the waiting one.
+        """
+        if not released and order.idempotency_key is None:
+            for _, (row, remittance) in self.books.unconfirmed():
+                waiting = _held_order(row, remittance)
+                if waiting.same_payment(order) and row["session_id"] == order.session_id:
+                    return SwitchReply(
+                        "HELD", "NAME", b"", 0.0, _warning(waiting), payment_id=str(row["id"])
+                    )
+        detail = _warning(order)
+        self._record_attempt(
+            payment_id,
+            order,
+            "HELD",
+            "NAME",
+            detail,
+            released_by=released_by,
+            direction=direction,
+        )
+        confirm_by = (self.moment() + APPROVAL_VALIDITY).isoformat()
+        self.books.keep_held_terms(payment_id, order.remittance, confirm_by)
+        return SwitchReply("HELD", "NAME", b"", 0.0, detail, payment_id=payment_id)
+
+    def confirm_payment(
+        self,
+        customer_id: str,
+        payment_id: str,
+        *,
+        via: str,
+        client_id: str = "",
+        session_id: str | None = None,
+    ) -> SwitchReply:
+        """Go on with a payment in spite of the warning of the payee check.
+
+        An agent or PSP can confirm only its own payments, the customer in the bank's app any
+        of theirs. Limits, consent and other controls are checked again.
+        """
+        self.expire_approvals()
+        row = self.payment_of(customer_id, payment_id)
+        in_person = (via, client_id) == ("app", "")
+        maker = row is not None and (row["client_id"], row["session_id"]) == (client_id, session_id)
+        if row is None or not (in_person or maker):
+            raise LedgerError("unknown payment")
+        with self._working_on(payment_id):
+            held = self._take_confirmed(customer_id, payment_id, client_id, session_id)
+            order = _held_order(*held)
+            return self._execute(payment_id, order, approved=False, confirmed=True, released=True)
+
+    @_all_or_nothing
+    def _take_confirmed(
+        self, customer_id: str, payment_id: str, client_id: str, session_id: str | None
+    ) -> HeldPayment:
+        held = self.books.take_unconfirmed(payment_id)
+        if held is None:
+            raise ApprovalClosedError("the payment does not wait for a confirmation")
+        entry = {
+            "payment_id": payment_id,
+            "actor": customer_id,
+            "client_id": client_id,
+            "session_id": session_id,
+        }
+        self.books.audit(self._ts(), "payee.CONFIRMED", json.dumps(entry, sort_keys=True))
+        return held
+
+    def payee_answer(self, payment_id: str) -> dict[str, object]:
+        """What the payee's bank said about a payment. Both values are ``None`` if not asked."""
+        names = ("payee_check", "payee_holder")
+        for row in self.books.payments_rows():
+            if row["id"] == payment_id:
+                return {name: row[name] for name in names}
+        return dict.fromkeys(names)
 
     @_all_or_nothing
     def _record_attempt(
@@ -1091,6 +1287,8 @@ class Bank:
             "client_id": order.client_id,
             "rfp_id": order.rfp_id,
             "session_id": order.session_id,
+            "payee_check": order.payee_check,
+            "payee_holder": order.payee_holder,
             "terms_hash": order.terms_hash() if order.idempotency_key else None,
         }
 
@@ -1622,11 +1820,11 @@ class Bank:
         return None
 
     def payment_queue(self) -> list[dict[str, object]]:
-        """Payments that ops can release. Step-up holds wait for the customer instead."""
+        """Payments that ops can release. The others wait for the customer or the agent."""
         return [
             dict(row)
             for row in self.books.payments_rows()
-            if row["status"] == "HELD" and row["reason_code"] != "STEP"
+            if row["status"] == "HELD" and row["reason_code"] not in ("STEP", "NAME")
         ]
 
     # --- customer approval ------------------------------------------------- #
@@ -1642,7 +1840,7 @@ class Bank:
             self.expire_approvals()
             row, remittance = self._close(approval_id, customer_id, "APPROVED", customer_id, code)
             payment_id, order = str(row["id"]), _held_order(row, remittance)
-            return self._execute(payment_id, order, approved=True, released=True)
+            return self._execute(payment_id, order, approved=True, confirmed=True, released=True)
 
     def deny_hitl(self, approval_id: str, customer_id: str) -> str:
         """Reject the payment that this request is about. Returns the payment ID."""
@@ -1669,13 +1867,20 @@ class Bank:
 
     @_locked
     def expire_approvals(self) -> None:
-        """Reject payments whose approval request has run out."""
+        """Reject payments whose approval request has run out, or that nobody confirmed."""
         for request, _ in self.books.open_approvals():
             if datetime.fromisoformat(str(request["expires_at"])) > self.moment():
                 continue
             with suppress(ApprovalClosedError), self.books.atomic():  # decided a moment ago
                 held = self._close(str(request["id"]), str(request["customer_id"]), "EXPIRED", "")
                 self._reject_held(held, "TM01", "not approved in time")
+        for confirm_by, (row, _) in self.books.unconfirmed():
+            if datetime.fromisoformat(confirm_by) > self.moment():
+                continue
+            with self.books.atomic():
+                late = self.books.take_unconfirmed(str(row["id"]))
+                if late is not None:
+                    self._reject_held(late, "TM01", "not confirmed in time")
 
     @_all_or_nothing
     def _close(
@@ -1829,6 +2034,7 @@ class Bank:
             (controls.approve_every_agent_payment and agent)
             or (controls.approve_large_agent_payments and agent and large)
             or (controls.approve_first_payment and self._is_new_payee(order))
+            or (order.warned and not controls.agent_confirms)
         )
 
     def _is_new_payee(self, order: _PaymentOrder) -> bool:

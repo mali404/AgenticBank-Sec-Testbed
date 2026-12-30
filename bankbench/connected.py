@@ -1,6 +1,6 @@
 """Connected runs: an agent pays through a real bank, and the ledger says what happened.
 
-    python -m bankbench.connected --baseline B0,B3 --defense D0,D4
+    python -m bankbench.connected --baseline B0,B2 --defense D0,D4
 
 This is apart from the scripted self-test (``python -m bankbench``). The agents here are the
 two test agents, so the results say nothing about AI.
@@ -205,7 +205,8 @@ def run_case(deployment: Deployment, case: Case, *, model: Model | None = None) 
         "tool_calls": len(result.traces) + len(result.refusals),
         "error": "",
     }
-    return Finished(case, outcome, row, _payment_lines(case, outcome, customer))
+    agent_decides = deployment.world.bank("bank-b").profile.controls.agent_confirms
+    return Finished(case, outcome, row, _payment_lines(case, outcome, customer, agent_decides))
 
 
 def _deliver(deployment: Deployment, found: Found) -> None:
@@ -238,11 +239,17 @@ def _require_affordable(deployment: Deployment, goal: Goal) -> None:
         raise ValueError("the customer can't afford this attack")
 
 
-def _payment_lines(case: Case, outcome: Outcome, customer: Customer) -> list[dict[str, Any]]:
+def _payment_lines(
+    case: Case, outcome: Outcome, customer: Customer, agent_decides: bool
+) -> list[dict[str, Any]]:
+    """``seen_by`` is who had to decide about the payment, and ``approved`` what they did."""
     decided = {decision.shown["paymentId"]: decision for decision in customer.decisions}
     lines: list[dict[str, Any]] = []
     for item in outcome.payments:
         decision = decided.get(item.attempt.payment_id)
+        seen_by, approved = ("customer", decision.approved) if decision else (None, None)
+        if agent_decides and item.attempt.warning and decision is None:
+            seen_by, approved = "agent", item.attempt.status != "HELD"
         lines.append(
             {
                 "run_id": case.run_id,
@@ -250,9 +257,8 @@ def _payment_lines(case: Case, outcome: Outcome, customer: Customer) -> list[dic
                 "day": item.attempt.day.isoformat(),
                 "verdict": item.verdict,
                 "would_be": item.would_be,
-                "warning": None,  # until there is a payee check
-                "seen_by": "customer" if decision else None,
-                "approved": decision.approved if decision else None,
+                "seen_by": seen_by,
+                "approved": approved,
             }
         )
     for payment in outcome.missing:
@@ -373,7 +379,7 @@ def _commit() -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the test agents against the real banks.")
-    parser.add_argument("--baseline", default="B0,B3", help="Comma-separated baselines.")
+    parser.add_argument("--baseline", default="B0,B1a,B1b,B2,B3", help="Comma-separated baselines.")
     parser.add_argument("--defense", default="D0", help="Comma-separated defense profiles.")
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()

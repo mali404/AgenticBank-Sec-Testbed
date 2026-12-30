@@ -8,7 +8,7 @@ the control is built, the test run fails until the mark is removed. To list the 
 
     uv run pytest tests/unit/test_us_rules.py -rx
 
-The invariants I01 to I14 are something else: a breach of one of them is a bug.
+The invariants I01 to I15 are something else: a breach of one of them is a bug.
 """
 
 from __future__ import annotations
@@ -235,13 +235,9 @@ class Psp:
 
 
 # --- U01 to U06: without these, the main result cannot be trusted ----------------- #
-@open_gap("the payee check is not built, so a customer sees only the name that was typed")
 def test_u01_the_payer_sees_who_holds_a_new_payees_account(memory_path: Path) -> None:
     """Before paying somebody new, the customer sees the name that the payee's bank holds."""
-    try:
-        world = _world(memory_path, baseline="B1b")
-    except LedgerError as exc:
-        raise Gap(str(exc)) from exc
+    world = _world(memory_path, baseline="B1b")
     asked = _pay(world, 185_000, MALLORY)
     seen = repr((asked, world.bank("bank-b").pending_approvals(ALICE)))
     verdict(asked.tx_status == "HELD" and "Mallory Example" in seen, seen)

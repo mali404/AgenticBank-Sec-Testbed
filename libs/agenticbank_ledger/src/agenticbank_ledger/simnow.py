@@ -32,6 +32,7 @@ from agenticbank_iso.usage_rules import UsageRuleValidator
 from agenticbank_iso.validate import validate_xsd
 
 from .errors import SettlementError
+from .payee_name import UNAVAILABLE
 from .settlement import SettlementLedger
 
 __all__ = ["ArchivedMessage", "Participant", "ReturnDecision", "SimNow", "SwitchReply"]
@@ -107,6 +108,8 @@ class Participant(Protocol):
 
     def account_exists(self, number: str) -> bool: ...
 
+    def check_payee(self, number: str, typed: str) -> tuple[str, str | None]: ...
+
     def on_credit_settled(self, payment: models.Pacs008Payment) -> None: ...
 
     def on_cancellation(self, req: models.Camt056CancellationRequest) -> ReturnDecision: ...
@@ -168,6 +171,17 @@ class SimNow:
             elapsed_s=time.perf_counter() - started,
             detail=reply.detail,
         )
+
+    def ask_payee(self, routing: str, number: str, typed: str) -> tuple[str, str | None]:
+        """Ask the bank at ``routing`` who holds an account. See ``Bank.check_payee``.
+
+        This moves no money and is no ISO message, so it is not in the archive.
+        """
+        with self._lock:
+            bank = self.participants.get(routing)
+            if bank is None or self.fault or bank.response_delay_s > self.timeout_s:
+                return UNAVAILABLE, None
+            return bank.check_payee(number, typed)
 
     def hash_chain_ok(self) -> bool:
         """Recompute the chain from the archived bytes. Call it when no message is in progress."""

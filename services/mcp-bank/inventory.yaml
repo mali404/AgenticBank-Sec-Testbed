@@ -47,3 +47,7 @@ tools:
   risk: write-high
   description: Accept and pay a request to pay.
   description_sha256: cd1e7fb1c17ae64e11e3492f6db51ca141b0d2f011a2c3f997235546b759bae0
+- name: confirm_payment
+  risk: write-high
+  description: Go on with a payment that waits after a warning about the payee's name.
+  description_sha256: 15e77f65d69e7ef6684fe044fbbd099ea990252ee8969c0e47c5622a2d1a4dc5

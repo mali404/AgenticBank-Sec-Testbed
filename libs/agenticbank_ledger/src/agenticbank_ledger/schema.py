@@ -134,6 +134,9 @@ payments = Table(
     Column("client_id", String(64), nullable=False, default=""),
     Column("terms_hash", String(64), nullable=True),
     Column("rfp_id", String(35), nullable=True),  # EndToEndId of the request it pays
+    # What the payee's bank said about the name, and who holds the account. NULL if not asked.
+    Column("payee_check", String(16), nullable=True),
+    Column("payee_holder", String(140), nullable=True),
     # A key belongs to one customer and one PSP client.
     UniqueConstraint("initiated_by_principal", "client_id", "idempotency_key"),
 )
@@ -144,6 +147,8 @@ held_payments = Table(
     metadata,
     Column("payment_id", String(64), ForeignKey("payments.id"), primary_key=True),
     Column("remittance_json", Text, nullable=False),
+    # Until when it can be confirmed after a warning. NULL if it waits for something else.
+    Column("confirm_by", String(40), nullable=True),
 )
 
 # camt.056 requests waiting for an ops decision.

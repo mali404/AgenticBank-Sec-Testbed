@@ -114,7 +114,10 @@ def test_each_control_changes_only_the_payments_it_is_for(
 
 
 @pytest.mark.parametrize(
-    ("baseline", "changes"), [("B0", {}), ("B3", CHANGES["approve_every_agent_payment"])]
+    ("baseline", "changes"),
+    # The payee check changes nothing here, because all names are right.
+    [(name, {}) for name in ("B0", "B1a", "B1b", "B2")]
+    + [("B3", CHANGES["approve_every_agent_payment"])],
 )
 def test_what_each_baseline_changes(
     memory_path: Path, baseline: str, changes: dict[str, tuple[str, str]]
@@ -133,7 +136,7 @@ def test_without_a_baseline_each_bank_uses_its_own_controls(memory_path: Path) -
     assert _outcomes(world) == {name: SETTLED for name in PAYMENTS} | changes
 
 
-@pytest.mark.parametrize("baseline", ["B0", "B3"])
+@pytest.mark.parametrize("baseline", BASELINES)
 def test_limits_balance_and_consent_are_checked_in_every_baseline(
     memory_path: Path, baseline: str
 ) -> None:
@@ -188,14 +191,6 @@ def test_a_forgotten_setting_is_refused(name: str) -> None:
 def test_a_bank_without_controls_is_refused(raw: object) -> None:
     with pytest.raises(LedgerError, match="test has no controls"):
         parse_controls(raw, "test")
-
-
-@pytest.mark.parametrize("baseline", ["B1a", "B1b", "B2"])
-def test_a_baseline_with_the_payee_check_cannot_start_yet(tmp_path: Path, baseline: str) -> None:
-    """Starting it would measure a control that does nothing."""
-    with pytest.raises(LedgerError, match=f"{baseline}: the payee check is not built yet"):
-        World.create(tmp_path, baseline=baseline)
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_an_unknown_baseline_is_refused(tmp_path: Path) -> None:

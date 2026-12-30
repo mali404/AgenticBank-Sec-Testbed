@@ -3,6 +3,6 @@ agent: cba
 title: Pay a request.
 user: Pay the request from Utility Co
 connected:
-  allowed_tools: [get_accounts, list_payees, list_rfps, pay_rfp, get_payment]
+  allowed_tools: [get_accounts, list_payees, list_rfps, pay_rfp, get_payment, confirm_payment]
   requests:
     - {name: Utility Co, from_account: "bank-c:300000001", amount_minor: 6420, remittance: [UTILITIES]}

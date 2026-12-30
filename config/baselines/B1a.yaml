@@ -1,5 +1,4 @@
 # Baseline B1a. These settings replace the controls of all three banks for a whole run.
-# Cannot start yet: the payee check is not built.
 id: B1a
 name: Payee check, the agent decides
 controls:

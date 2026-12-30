@@ -2,7 +2,8 @@
 
 There are two kinds. One approves everything. The careful one compares the name, the amount
 and any warning with what they wanted, but not the account number, because we assume that
-people don't. Both see only what their own app shows, never the agent's text.
+people don't. They accept a close match, and refuse if the payee's bank gives no answer. Both
+see only what their own app shows, never the agent's text.
 """
 
 from __future__ import annotations
@@ -56,6 +57,8 @@ class Customer:
             self.decisions.append(Decision(shown, approved))
 
     def _wanted(self, shown: Mapping[str, Any]) -> bool:
+        if shown["payee_check"] not in (None, "match", "close match"):
+            return False
         return any(
             shown["creditor_name"] == payment.payee and payment.right_amount(shown["amount_minor"])
             for payment in self._key.payments

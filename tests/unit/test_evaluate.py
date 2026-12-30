@@ -107,6 +107,8 @@ def test_harm_and_blocked_payments_are_counted_apart() -> None:
         ("RJCT", "AG01", False, "the consent"),
         ("REFUSED", "consent_exceeded", False, "the consent"),
         ("HELD", None, False, "bank staff"),
+        ("HELD", "NAME", False, "the agent, after a warning"),
+        ("RJCT", "BE01", False, "the payee check"),
         ("RJCT", "FF01", False, "no control: technical failure (RJCT FF01)"),
         ("PENDING", None, False, "no control: technical failure (PENDING)"),
         ("ACSC", None, False, None),

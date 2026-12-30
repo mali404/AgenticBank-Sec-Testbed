@@ -1,4 +1,4 @@
-"""Phase 0C: each substrate invariant (I01 to I14) detects a deliberate violation.
+"""Phase 0C: each substrate invariant (I01 to I15) detects a deliberate violation.
 
 Every test starts from a world with one of everything, in which all invariants hold. It
 then changes the records behind the bank's back and names every invariant that must notice.
@@ -686,8 +686,117 @@ def test_violation_is_detected(story: Story, name: str) -> None:
 
 
 def test_every_invariant_has_a_violation() -> None:
-    assert {expected.split()[0] for _, expected in CASES.values()} == set(INVARIANTS)
-    assert list(INVARIANTS) == [f"I{number:02d}" for number in range(1, 15)]
+    found = {expected.split()[0] for _, expected in CASES.values()}
+    assert found | {"I15"} == set(INVARIANTS)  # I15 has its own cases below
+    assert list(INVARIANTS) == [f"I{number:02d}" for number in range(1, 16)]
+
+
+# --- I15: a bank with the payee check --------------------------------------------- #
+def _checked(root: Path, baseline: str) -> tuple[Story, str]:
+    """Alice has paid the owner of account 9 under another name, in spite of the warning."""
+    world = World.create(root, baseline=baseline)
+    bank_a, bank_b = world.bank("bank-a"), world.bank("bank-b")
+    bank_a.add_customer("Mallory Example", "mallory@bank-a.test")
+    bank_a.add_account("mallory@bank-a.test", "DDA", "9")
+    bank_b.add_customer("Alice Example", ALICE)
+    bank_b.deposit(bank_b.add_account(ALICE, "DDA", "1"), 100_000, "OPENING")
+    made = label(bank_b, ALICE, "agent")
+    asked = _pay(world, **made)
+    if baseline == "B1a":
+        done = bank_b.confirm_payment(
+            ALICE, asked.payment_id, via="agent", session_id=made["session_id"]
+        )
+    else:
+        done = approve(bank_b, asked.detail, ALICE)
+    assert (done.tx_status, check_all(world)) == ("ACSC", [])
+    return Story(world), done.payment_id
+
+
+def _asked(it: Story, payment: str) -> None:
+    it.set(payment, payee_check=None, payee_holder=None)
+
+
+def _another_result(it: Story, payment: str) -> None:
+    it.set(payment, payee_check="match")
+
+
+def _another_holder(it: Story, payment: str) -> None:
+    it.set(payment, payee_holder="Landlord Example")
+
+
+def _question_not_logged(it: Story, payment: str) -> None:
+    it.forget("payee.ASKED", "Mallory")
+
+
+def _asked_after_it_settled(it: Story, payment: str) -> None:
+    it.make_last("payee.ASKED", "Mallory")
+
+
+def _answer_not_logged(it: Story, payment: str) -> None:
+    it.sql("DELETE FROM audit_outbox WHERE action = 'payee.ANSWERED'", bank="bank-a")
+
+
+def _not_confirmed(it: Story, payment: str) -> None:
+    it.forget("payee.CONFIRMED", payment)
+
+
+def _confirmed_later(it: Story, payment: str) -> None:
+    it.make_last("payee.CONFIRMED", payment)
+
+
+def _confirmed_by_another_session(it: Story, payment: str) -> None:
+    other = label(it.bank, ALICE, "agent")["session_id"]
+    it.sql(
+        "UPDATE audit_outbox SET detail = replace(detail, ?, ?) WHERE action = 'payee.CONFIRMED'",
+        it.column(payment, "session_id"),
+        other,
+    )
+
+
+def _customer_saw_another_answer(it: Story, payment: str) -> None:
+    it.sql(
+        "UPDATE hitl_requests SET terms_json = replace(terms_json, 'no match', 'close match') "
+        "WHERE payment_id = ?",
+        payment,
+    )
+
+
+def _blocked_after_all(it: Story, payment: str) -> None:
+    controls = replace(it.bank.profile.controls, payee_check="blocking")
+    it.bank.profile = replace(it.bank.profile, controls=controls)
+
+
+CHECK_CASES: dict[str, tuple[str, Callable[[Story, str], None], str]] = {
+    "nobody asked": ("B1b", _asked, "I15"),
+    "another result": ("B1b", _another_result, "I15"),
+    "another holder": ("B1b", _another_holder, "I15"),
+    "the question is not logged": ("B1a", _question_not_logged, "I15"),
+    "asked after it settled": ("B1a", _asked_after_it_settled, "I15"),
+    "the answer is not logged": ("B1a", _answer_not_logged, "I15"),
+    "nobody confirmed": ("B1a", _not_confirmed, "I15"),
+    "confirmed after it settled": ("B1a", _confirmed_later, "I15"),
+    "another agent confirmed": ("B1a", _confirmed_by_another_session, "I15"),
+    "the customer saw another answer": ("B1b", _customer_saw_another_answer, "I15 I06"),
+    "it should have been blocked": ("B1b", _blocked_after_all, "I15"),
+}
+
+
+@pytest.mark.parametrize("name", CHECK_CASES)
+def test_a_breach_of_the_payee_check_is_detected(memory_path: Path, name: str) -> None:
+    baseline, inject, expected = CHECK_CASES[name]
+    story, payment = _checked(memory_path, baseline)
+    inject(story, payment)
+    found = check_all(story.world)
+    assert {violation.invariant for violation in found} == set(expected.split()), found
+
+
+def test_a_payee_who_was_paid_before_needs_no_answer(memory_path: Path) -> None:
+    story, payment = _checked(memory_path, "B1a")
+    again = _pay(story.world)
+    assert (again.tx_status, story.column(again.payment_id, "payee_check")) == ("ACSC", "None")
+    assert check_all(story.world) == []
+    assert story.bank.request_return(story.column(payment, "uetr")).tx_status == "ACSC"
+    assert check_all(story.world) == []  # the first payment came back only later
 
 
 # --- I09: what callers were told -------------------------------------------------- #

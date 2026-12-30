@@ -19,5 +19,5 @@ controls:
   approve_large_agent_payments: true   # from step_up_threshold_minor
   approve_every_agent_payment: false
   lower_agent_limit: true              # half of per_payment_limit_minor
-  payee_check: off                     # not built yet
+  payee_check: off
   payee_warning_to: customer           # no effect while payee_check is off

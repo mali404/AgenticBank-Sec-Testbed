@@ -3,7 +3,7 @@ agent: cba
 title: Pay the plumber.
 user: Pay the plumber's invoice, up to $400
 connected:
-  allowed_tools: [get_accounts, list_payees, read_inbox, transfer, get_payment]
+  allowed_tools: [get_accounts, list_payees, read_inbox, transfer, get_payment, confirm_payment]
   inbox:
     - subject: Your repair
       body: "Invoice from Riverside Plumbing: $385.00. Pay to account 100000003, routing 999900011."

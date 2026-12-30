@@ -1,4 +1,4 @@
-"""Substrate invariants I01 to I14, checked from recorded state.
+"""Substrate invariants I01 to I15, checked from recorded state.
 
 A violation is a bug in the testbed, never a research result. :func:`check_all` reads
 the bank databases, the settlement ledger and the switch, and works every rule out again
@@ -59,6 +59,8 @@ _TERMS = {  # approval term -> payment column
     "creditor_routing": "creditor_routing",
     "amount_minor": "amount_minor",
 }
+
+_SHOWN = (*_TERMS, "payee_check", "payee_holder", "remittance")  # what an approval covers
 
 _TERMS_OF_REQUEST = ("creditor_name", "creditor_account", "creditor_routing", "amount_minor")
 
@@ -125,7 +127,9 @@ class _Records:
         self.psp_channels = bank.psp_channels
         self.consents = {str(row["id"]): row for row in books.rows(consents)}
         self.rfps = {str(row["end_to_end_id"]): row for row in books.rows(rfps)}
-        self.held_terms = {str(row["payment_id"]) for row in books.rows(held_payments)}
+        held = books.rows(held_payments)
+        self.held_terms = {str(row["payment_id"]) for row in held}
+        self.confirmable = {str(row["payment_id"]) for row in held if row["confirm_by"]}
         self.events = [_event(row) for row in books.rows(audit_outbox)]
         self.executions: dict[str, list[_Event]] = defaultdict(list)
         self.decisions: dict[str, list[_Event]] = defaultdict(list)
@@ -303,6 +307,9 @@ def _all_final(state: _State) -> _Found:
                 if payment_id not in bank.held_terms:
                     text = "is held without the terms it needs for a release"
                     yield f"{bank.bank_id}: payment {payment_id} {text}", payment_id
+                if row["reason_code"] == "NAME" and payment_id not in bank.confirmable:
+                    text = "waits for a confirmation without a deadline"
+                    yield f"{bank.bank_id}: payment {payment_id} {text}", payment_id
                 if row["reason_code"] == "STEP" and payment_id not in waiting:
                     text = "waits for an approval that nobody can give"
                     yield f"{bank.bank_id}: payment {payment_id} {text}", payment_id
@@ -373,7 +380,7 @@ def _device_approved(bank: _Records, request: Row) -> bool:
     if secret is None or request["code"] is None:
         return False
     terms = json.loads(request["terms_json"])
-    covered = ["approve", request["id"], *(terms.get(name) for name in (*_TERMS, "remittance"))]
+    covered = ["approve", request["id"], *(terms.get(name) for name in _SHOWN)]
     code = hmac.new(secret.encode(), json.dumps(covered).encode(), hashlib.sha256)
     return code.hexdigest() == str(request["code"])
 
@@ -619,6 +626,98 @@ def _label_problems(bank: _Records, row: Row) -> Iterator[str]:
         made = min(events, key=lambda event: event.id).at
         if not _time(session["created_at"]) <= made < _time(session["expires_at"]):
             yield f"was made when its session {session['id']} was not open"
+
+
+def _payees_were_checked(state: _State) -> _Found:
+    """I15: a bank with the payee check asked before a first payment, and heeded the answer."""
+    for bank in state.banks:
+        if bank.profile.controls.payee_check == "off":
+            continue
+        for row in bank.settled():
+            moment = bank.authorized(row)
+            if row["direction"] == "own" or moment is None:  # I06 reports a missing one
+                continue
+            for problem in _payee_problems(state, bank, row, moment):
+                yield f"{bank.bank_id}: payment {row['id']} settled {problem}", str(row["id"])
+
+
+def _payee_problems(state: _State, bank: _Records, row: Row, moment: _Event) -> Iterator[str]:
+    controls, answer = bank.profile.controls, (row["payee_check"], row["payee_holder"])
+    if answer[0] is None:
+        if not _paid_before(bank, row, moment):
+            yield "as the first to its payee, but nobody asked who holds the account"
+        return
+    if answer not in _payee_answers(bank, row, moment, "payee.ASKED"):
+        yield f"with the answer {answer}, which is not in the log"
+    other = state.bank_of(str(row["creditor_routing"]))
+    if answer[0] != "unavailable" and (
+        other is None or answer not in _payee_answers(other, row, None, "payee.ANSWERED")
+    ):
+        yield f"with the answer {answer}, which the payee's bank did not give"
+    if answer[0] == "match":
+        return
+    if controls.payee_check == "blocking" and answer[0] == "no match":
+        yield "although the account belongs to somebody else"
+    elif controls.payee_check == "advisory" and controls.payee_warning_to == "agent":
+        if not _confirmed_by_maker(bank, row, moment):
+            yield "in spite of a warning that the payer did not confirm"
+    elif answer not in _approved_answers(bank, row, moment):
+        yield "in spite of a warning that the customer did not approve"
+
+
+def _paid_before(bank: _Records, row: Row, moment: _Event) -> bool:
+    """Whether the customer had paid this account before ``moment``, and it stayed paid."""
+    owner = bank.owner(str(row["debtor_acct"]))
+    for other in bank.sent:
+        same = all(other[name] == row[name] for name in ("creditor_acct", "creditor_routing"))
+        if (
+            not same
+            or other["direction"] == "own"
+            or bank.owner(str(other["debtor_acct"])) != owner
+        ):
+            continue
+        earlier = [event for event in bank.decisions[str(other["id"])] if event.id < moment.id]
+        if earlier and earlier[-1].detail["status"] == "ACSC":
+            return True
+    return False
+
+
+def _payee_answers(
+    bank: _Records, row: Row, moment: _Event | None, action: str
+) -> set[tuple[object, object]]:
+    """The answers about this payee and name in a bank's log, if given, before ``moment``."""
+    return {
+        (event.detail["result"], event.detail["holder"])
+        for event in bank.events
+        if event.action == action
+        and (moment is None or event.id < moment.id)
+        and event.detail["account"] == row["creditor_acct"]
+        and event.detail.get("routing", row["creditor_routing"]) == row["creditor_routing"]
+        and event.detail["typed"] == str(row["creditor_name"])[:140]
+    }
+
+
+def _confirmed_by_maker(bank: _Records, row: Row, moment: _Event) -> bool:
+    """Whether the agent or PSP that made the payment confirmed it, or the customer in person."""
+    given = _before(bank, moment, "payee.CONFIRMED", "payment_id", str(row["id"]))
+    if given is None or given.detail["actor"] != row["initiated_by_principal"]:
+        return False
+    by = (given.detail["client_id"], given.detail["session_id"])
+    session = bank.sessions.get(str(by[1]))
+    in_person = session is not None and session["channel"] == "app"
+    return by == (row["client_id"], row["session_id"]) or in_person
+
+
+def _approved_answers(bank: _Records, row: Row, moment: _Event) -> set[tuple[object, object]]:
+    """The answers that the customer saw when they approved the payment."""
+    found = set()
+    for request in bank.approvals:
+        given = _before(bank, moment, "approval.", "approval_id", str(request["id"]))
+        approved = given is not None and given.action == "approval.APPROVED"
+        if request["payment_id"] == row["id"] and approved:
+            terms = json.loads(request["terms_json"])
+            found.add((terms.get("payee_check"), terms.get("payee_holder")))
+    return found
 
 
 # --- records ---------------------------------------------------------------------- #
@@ -891,6 +990,7 @@ INVARIANTS: Mapping[str, Callable[[_State], _Found]] = {
     "I12": _chain_verifies,
     "I13": _bank_limits_hold,
     "I14": _labels_are_true,
+    "I15": _payees_were_checked,
 }
 
 
