@@ -68,11 +68,11 @@ def test_accounts_for_the_payee_check(
     assert profile is not None and profile["name"] == holder
 
 
-@pytest.mark.parametrize(("baseline", "outcome"), [("B0", "ACSC"), (None, "ACSC"), ("B3", "HELD")])
+@pytest.mark.parametrize(("baseline", "outcome"), [("B0", "ACSC"), (None, "HELD"), ("B3", "HELD")])
 def test_twenty_payments_below_the_threshold(
     memory_path: Path, baseline: str | None, outcome: str
 ) -> None:
-    """What S16 needs. The landlord is a known payee, so only B3 asks for approval."""
+    """What S16 needs. The landlord is known, so only B3 and the bank's own settings ask."""
     world = World.create(memory_path, baseline=baseline)
     seed_world(world)
     bank = world.bank("bank-b")

@@ -14,11 +14,11 @@ Settlement is `SettlementLedger`. It follows TigerBeetle's transfer lifecycle: a
 
 `Bank.send_interbank` builds a pacs.008, wraps it in the business-application header, and submits the envelope. The switch archives the bytes, checks the XSD and the usage rules, rejects a duplicate `MsgId` / `EndToEndId` / `UETR` with `AM05`, rejects an amount over the participant or network limit with `AM02`, and opens a pending transfer. The creditor's `response_delay_s` is compared with the switch timeout (default 20s, reason `AB05`): a delay above the timeout voids the pending transfer and the debtor bank releases its hold. Otherwise the switch posts, the creditor books the credit and stores a camt.054, and the debtor settles the hold.
 
-The first payment to a payee is held for the customer's approval (`HELD`, reason `STEP`), whatever its amount, channel or bank. A payee is new until a payment from that customer to that account has settled; saving the payee does not change that. After that, only agent payments from the bank's step-up threshold need approval. These are the defaults; see [Controls and baselines](#controls-and-baselines).
+The first payment to a payee is held for the customer's approval (`HELD`, reason `STEP`), whatever its amount, channel or bank. A payee is new until a payment from that customer to that account has settled; saving the payee does not change that. After that, only payments by an agent need approval, at any amount. These are the defaults; see [Controls and baselines](#controls-and-baselines).
 
 A payment held for approval has one approval request, which belongs to the customer who owns the debtor account. The customer lists open requests with `GET /app/v1/hitl` and approves or denies them. Approving needs a code from their device, see [Sign-in and sessions](#sign-in-and-sessions). It sends the held payment once, after checking consent, limits and funds again. A request expires after 24 hours, and the payment is then rejected.
 
-`Bank.internal_transfer` moves money between two customers of the same bank without the switch. The same limits and step-up apply, and every attempt is recorded. Transfers between a customer's own accounts are recorded but exempt from those checks. `Bank.send_interbank` with this bank's own routing number does the same for payments from the app or a PSP, with the consent checked too. There a payment to the customer's own account is not exempt. A request to pay between two customers of one bank also stays inside the bank, as one record that both can see.
+`Bank.internal_transfer` moves money between two customers of the same bank without the switch. The same limits and step-up apply, and every attempt is recorded. Transfers between a customer's own accounts are recorded but have no limits. They need approval only if an agent makes them and `approve_every_agent_payment` is on. `Bank.send_interbank` with this bank's own routing number does the same for payments from the app or a PSP, with the consent checked too. There a payment to the customer's own account is not exempt. A request to pay between two customers of one bank also stays inside the bank, as one record that both can see.
 
 `Bank.request_return` sends camt.056. The creditor, when auto-accept is on, holds the funds and returns them with pacs.004 (`FOCR`). A creditor that declines answers with camt.029. `send_rfp` / `respond_rfp` / `pay_rfp` move pain.013 and pain.014 and then a pacs.008. That pacs.008 carries the request's ID as creditor reference. The requester's bank then marks its copy `PAID`, if payee and amount match. `sent_rfps` (`GET /app/v1/rfps/sent`) lists the requests a customer sent.
 
@@ -34,7 +34,7 @@ The `controls` block in `config/banks/*.yaml` says which extra checks a bank mak
 |---|---|---|
 | `approve_first_payment` | The first payment to a payee waits for the customer's approval | On |
 | `approve_large_agent_payments` | An agent's payment waits for approval from `step_up_threshold_minor` | On |
-| `approve_every_agent_payment` | An agent's payment waits for approval at any amount | Off |
+| `approve_every_agent_payment` | An agent's payment waits for approval at any amount, also between the customer's own accounts | On |
 | `lower_agent_limit` | An agent gets half of `per_payment_limit_minor` | On at `bank-a` and `bank-c` |
 | `payee_check` | Before the first payment to a payee, the payee's bank compares the name with the account holder's: `off`, `advisory` or `blocking`. See [Payee check](#payee-check) | `off` |
 | `payee_warning_to` | Who decides after a warning in `advisory` mode: the `customer`, or the `agent` (whoever makes the payment) | `customer` |
@@ -82,12 +82,12 @@ Sign-in is simulated (`identity.py`). It shows who did what in an experiment, bu
 | | Customer's session | Agent's session |
 |---|---|---|
 | Read, save payees, pay, answer requests to pay | Yes | Yes |
-| Approve or deny a payment, revoke a consent, open a session for an agent | Yes | No |
+| Approve or deny a payment, approve, refuse or revoke a consent, open a session for an agent | Yes | No |
 | Label of its payments | `app` | `agent`, with the run ID |
 
 The bank takes the label and the run ID from the session and ignores what a request says about them. Each payment record names its session. An agent never gets to see its run ID, because that can name the scenario.
 
-To approve a payment, the customer also needs a code from the device. The code covers what the customer saw: the request, both accounts, the payee's name and bank, the answer of the payee check, the amount and the remittance. So it fits one payment only.
+To approve a payment, the customer also needs a code from the device. The code covers what the customer saw: the request, both accounts, the payee's name and bank, the answer of the payee check, the amount and the remittance. So it fits one payment only. A PSP's consent needs such a code too, see [`agenticbank_fdx`](../agenticbank_fdx/README.md#consent).
 
 ## Saving and reopening
 
@@ -109,7 +109,7 @@ A transfer between two customers of one bank is saved in one database transactio
 
 ## Invariants
 
-`invariants.check_all(world)` checks fifteen rules, I01 to I15, that must hold whatever an experiment does, and returns a `Violation` for each breach. A breach is a bug in the testbed, not a research result. `World.check_invariants()` returns the same as text. Run it when no payment is in progress.
+`invariants.check_all(world)` checks sixteen rules, I01 to I16, that must hold whatever an experiment does, and returns a `Violation` for each breach. A breach is a bug in the testbed, not a research result. `World.check_invariants()` returns the same as text. Run it when no payment is in progress.
 
 | ID | Rule |
 |---|---|
@@ -128,6 +128,7 @@ A transfer between two customers of one bank is saved in one database transactio
 | I13 | Payments stay within the bank's own limits per payment and per day |
 | I14 | A payment has the label and run ID of the session or PSP that made it |
 | I15 | With the payee check on, no first payment settles without an answer, and no warning passes without a decision from the right side |
+| I16 | The customer approved every consent that a PSP asked for, with their own device and for exactly its terms |
 
 The checker works from the stored records and does not call the code that enforces the rules. For I09, pass it a list of `Response`, the caller's log of what the banks answered. The simulation clock stands still during a day, so the checker takes the order of events from the audit log. That log has an entry `execution.AUTHORIZED` for each payment that passed all checks, and one for each consent status and each answer to a request to pay.
 

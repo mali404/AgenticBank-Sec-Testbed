@@ -17,7 +17,8 @@ from agenticbank_ledger.bank import Bank
 from agenticbank_ledger.errors import LedgerError
 from agenticbank_ledger.world import World
 
-pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
+# These tests are not about new payees or the approval of every agent payment.
+pytestmark = pytest.mark.usefixtures("known_payees", "agents_pay_alone")
 
 ALICE, DEBTOR = "alice@bank-c.test", "bank-c:300000001"
 OPENING = 20_000_000

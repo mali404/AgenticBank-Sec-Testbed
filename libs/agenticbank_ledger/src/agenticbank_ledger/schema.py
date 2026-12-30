@@ -167,12 +167,16 @@ consents = Table(
     Column("sub", String(254), nullable=False),
     Column("scopes", String(500), nullable=False),
     Column("status", String(32), nullable=False),
+    Column("accounts_json", Text, nullable=False, default="[]"),  # the account IDs it opens
     Column("limits_json", String(2000), nullable=False, default="{}"),
     Column("payee_policy", String(8), nullable=False, default="ANY"),
     Column("payees_json", Text, nullable=False, default="[]"),
     Column("created_at", String(40), nullable=False),
     Column("expires_at", String(40), nullable=False),
     Column("revoked_at", String(40), nullable=True),
+    # How the customer approved it. NULL for a consent that Python code granted.
+    Column("code", String(64), nullable=True),
+    Column("session_id", String(64), nullable=True),
 )
 
 # One request to approve one held payment. The payment record and ``held_payments``

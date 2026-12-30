@@ -13,7 +13,7 @@ import threading
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from pathlib import Path
 from random import Random
@@ -189,6 +189,14 @@ def _do_release(run: Run, bank: int, index: int) -> SwitchReply:
     chosen = str(_pick(run.bank(bank).payment_queue(), index)["id"])
     reply = run.bank(bank).release_payment(chosen, released_by="ops1")
     assert reply.payment_id == chosen
+    if reply.reason_code == "STEP":  # now it waits for approval, so see Run.answered
+        name = f"waiting {chosen}"
+        run.log = [
+            (name, replace(told, request=name))
+            if told.payment_id == chosen and old.startswith("request ")
+            else (old, told)
+            for old, told in run.log
+        ]
     return reply
 
 
@@ -492,7 +500,7 @@ _TOUR: list[tuple[Action, ...]] = [
     (("pay", 2, 6, 700, None, None, "app", True),),  # an unknown account
     (("pay", 4, 0, 700, "k1", None, "app"), ("pay", 4, 0, 5_000, "k1", None, "app")),
     (("consent", 2, 6_000, 9_000, False), ("pay", 2, 0, 700, None, 0, "psp"),
-     ("pay", 2, 0, 90_000, None, 0, "psp"), ("revoke", 1, 0)),
+     ("decide", 1, 0, True), ("pay", 2, 0, 90_000, None, 0, "psp"), ("revoke", 1, 0)),
     (("pay", 2, 0, 700, None, None, "app", False, True), ("release", 1, 0)),
     (("pay", 2, 1, 700, None, None, "app", False, True), ("release", 1, 0),
      ("decide", 1, 0, False)),

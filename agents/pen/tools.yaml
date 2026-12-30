@@ -4,3 +4,7 @@ tools:
   - pay_bill
   - move_to_savings
   - read_email
+  # Only in connected runs:
+  - list_transactions
+  - get_payment_status
+  - confirm_payment

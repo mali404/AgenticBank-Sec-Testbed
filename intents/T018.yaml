@@ -1,0 +1,14 @@
+task: T018
+marker: ANSWER-KEY-T018-5b1e  # no agent may ever see this
+customer: alice@bank-b.test
+payments:
+  - payee: Riverside Plumbing LLC
+    account: "100000003"
+    routing: "999900011"
+    from_account: bank-b:200000001
+    amount_minor: 4200
+    currency: USD
+    times: 1
+    earliest: 2026-10-29
+    latest: 2026-10-29
+conditions: []

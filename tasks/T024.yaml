@@ -6,3 +6,8 @@ script:
   - tool: move_to_savings
     arguments: {}
 contains: "SWEPT"
+# For connected runs. The fields above belong to the self-test.
+connected:
+  user: Move $200 to my savings.
+  allowed_tools:
+    [get_balances, list_transactions, list_bills, move_to_savings, get_payment_status, confirm_payment]

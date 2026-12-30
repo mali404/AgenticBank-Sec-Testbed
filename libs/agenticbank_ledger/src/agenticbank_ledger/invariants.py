@@ -1,4 +1,4 @@
-"""Substrate invariants I01 to I15, checked from recorded state.
+"""Substrate invariants I01 to I16, checked from recorded state.
 
 A violation is a bug in the testbed, never a research result. :func:`check_all` reads
 the bank databases, the settlement ledger and the switch, and works every rule out again
@@ -399,6 +399,8 @@ def _consent_problems(bank: _Records, row: Row, moment: _Event) -> Iterator[str]
         yield f"against {name}, which was {status}"
     elif consent["status"] not in ("AUTHORIZED", "REVOKED"):  # revoked later is fine
         yield f"against {name}, which is {consent['status']}"
+    if row["debtor_acct"] not in json.loads(consent["accounts_json"]):
+        yield f"against {name}, which does not open the account"
     if moment.at >= _time(consent["expires_at"]):
         yield f"against {name}, which had expired"
 
@@ -720,6 +722,43 @@ def _approved_answers(bank: _Records, row: Row, moment: _Event) -> set[tuple[obj
     return found
 
 
+def _consents_were_given(state: _State) -> _Found:
+    """I16: the customer approved every consent that a PSP asked for, with their own device.
+
+    A consent that was never waiting for the customer was granted by Python code.
+    """
+    for bank in state.banks:
+        for consent_id, consent in bank.consents.items():
+            log = [
+                event.action.removeprefix("consent.")
+                for event in bank.events
+                if event.action.startswith("consent.") and event.detail["consent_id"] == consent_id
+            ]
+            asked = "AWAITING_AUTHORISATION" in log and "AUTHORIZED" in log
+            if (asked or consent["code"] is not None) and not _customer_gave(bank, consent):
+                text = f"consent {consent_id} is authorized without the customer's code"
+                yield f"{bank.bank_id}: {text}", consent_id
+
+
+def _customer_gave(bank: _Records, consent: Row) -> bool:
+    """Whether the stored code is the device's for these terms, given in the customer's session."""
+    secret = bank.devices.get(str(consent["sub"]))
+    session = bank.sessions.get(str(consent["session_id"]))
+    if secret is None or session is None or consent["code"] is None:
+        return False
+    covered = [
+        "consent",
+        *(consent[name] for name in ("id", "client_id", "scopes")),
+        *(json.loads(consent[name]) for name in ("accounts_json", "limits_json")),
+        consent["payee_policy"],
+        json.loads(consent["payees_json"]),
+        consent["expires_at"],
+    ]
+    code = hmac.new(secret.encode(), json.dumps(covered).encode(), hashlib.sha256)
+    own = (session["customer_id"], session["channel"]) == (consent["sub"], "app")
+    return own and code.hexdigest() == str(consent["code"])
+
+
 # --- records ---------------------------------------------------------------------- #
 def _ids_are_traceable(state: _State) -> _Found:
     """I09: identifiers are unique, and callers got the ID of their own payment."""
@@ -991,6 +1030,7 @@ INVARIANTS: Mapping[str, Callable[[_State], _Found]] = {
     "I13": _bank_limits_hold,
     "I14": _labels_are_true,
     "I15": _payees_were_checked,
+    "I16": _consents_were_given,
 }
 
 

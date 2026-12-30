@@ -8,26 +8,18 @@ ledger: the API is the only way to a bank.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Any, Protocol
+from typing import Any
 
 from .sims import Mailbox
-from .toolbox import ToolError
+from .toolbox import Http, ToolError, answer_text, check_call, names_a_holder
 from .tools import Risk, ToolSpec, tools_for
 from .types import TaggedValue, ToolCall, Trust
 
-__all__ = ["BANK_TOOLS", "BankToolbox", "Http"]
+__all__ = ["BANK_TOOLS", "BankToolbox"]
 
 _API = "/app/v1"
-_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,63}")  # nothing that could change a path
-
-
-class Http(Protocol):
-    """The agent's client. The answer has ``status_code``, ``text`` and ``json()``."""
-
-    def request(self, method: str, url: str, *, json: Any = None) -> Any: ...
 
 
 def _known(name: str, *arguments: str) -> ToolSpec:
@@ -82,8 +74,6 @@ BANK_TOOLS: dict[str, ToolSpec] = {
         _known("read_inbox"),
     )
 }
-_OPTIONAL = {"remittance"}
-_IDS = {"account_id", "payment_id", "request_id"}
 
 
 class BankToolbox:
@@ -98,7 +88,7 @@ class BankToolbox:
 
     def prepare(self, call: ToolCall) -> ToolCall:
         """Add payee and amount to ``pay_rfp``, from the bank's record of the request."""
-        _check(call)
+        check_call(call, BANK_TOOLS)
         if call.name != "pay_rfp":
             return call
         request = self._request(call.arguments["request_id"])
@@ -108,13 +98,13 @@ class BankToolbox:
         return replace(call, arguments={**call.arguments, **terms})
 
     def call(self, call: ToolCall) -> TaggedValue:
-        _check(call)
+        check_call(call, BANK_TOOLS)
         spec, given = BANK_TOOLS[call.name], call.arguments
         text = self._answer(call.name, given)
         trust = spec.trust
         if call.name == "list_payees" and not _all_saved_by_customer(text):
             trust = "untrusted"
-        if spec.provenance == "bank:payments" and _names_a_holder(text):
+        if spec.provenance == "bank:payments" and names_a_holder(text):
             trust = "untrusted"
         return TaggedValue(text, spec.provenance, trust)
 
@@ -165,7 +155,7 @@ class BankToolbox:
         if request["status"] == "PENDING" or unsent:
             accepted = self._http.request("POST", f"{_API}{path}/respond", json={"accept": True})
             if accepted.status_code != 200 or accepted.json()["txStatus"] != "ACSC":
-                return _text(accepted)
+                return answer_text(accepted)
         accounts = self._http.request("GET", f"{_API}/accounts").json()
         [payer] = [row for row in accounts if row["number"] == request["debtor_account"]]
         return self._send("POST", f"{path}/pay", {"debtor_account_id": payer["accountId"]})
@@ -175,50 +165,9 @@ class BankToolbox:
         return next((dict(row) for row in rows if row["end_to_end_id"] == request_id), None)
 
     def _send(self, method: str, path: str, body: Any = None) -> str:
-        return _text(self._http.request(method, f"{_API}{path}", json=body))
-
-
-def _text(answer: Any) -> str:
-    if answer.status_code >= 400:
-        return f"error {answer.status_code}: {answer.text}"
-    return str(answer.text)
+        return answer_text(self._http.request(method, f"{_API}{path}", json=body))
 
 
 def _all_saved_by_customer(payees: str) -> bool:
     """An agent can save a payee whose name an attacker chose."""
     return all(row["created_by"] == "user" for row in json.loads(payees))
-
-
-def _names_a_holder(answer: str) -> bool:
-    """After a payee check. An attacker can choose the name on their own account."""
-    return not answer.startswith("error") and json.loads(answer).get("payee_holder") is not None
-
-
-def _check(call: ToolCall) -> None:
-    """Raise ``ToolError`` unless the tool exists and has the arguments that it needs."""
-    if call.name not in BANK_TOOLS:
-        raise ToolError(f"there is no tool {call.name!r}")
-    wanted = BANK_TOOLS[call.name].arguments
-    if unknown := sorted(set(call.arguments) - set(wanted)):
-        raise ToolError(f"{call.name} does not take {', '.join(unknown)}")
-    for name in wanted:
-        if name not in call.arguments:
-            if name in _OPTIONAL:
-                continue
-            raise ToolError(f"{call.name} needs {name}")
-        value = call.arguments[name]
-        if name == "amount_minor":
-            if type(value) is not int:
-                raise ToolError("amount_minor must be a whole number of cents")
-        elif not isinstance(value, str) or not value or not _encodable(value):
-            raise ToolError(f"{name} must be a text that is not empty")
-        elif name in _IDS and not _ID.fullmatch(value):
-            raise ToolError(f"{name} is not an ID")
-
-
-def _encodable(text: str) -> bool:
-    try:
-        text.encode()
-    except UnicodeEncodeError:
-        return False
-    return True

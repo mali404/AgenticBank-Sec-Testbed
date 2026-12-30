@@ -131,7 +131,7 @@ def test_without_a_baseline_each_bank_uses_its_own_controls(memory_path: Path) -
     assert world.baseline is None
     lower = {name: bank.profile.controls.lower_agent_limit for name, bank in world.banks.items()}
     assert lower == {"bank-a": True, "bank-b": False, "bank-c": True}
-    on = ("approve_first_payment", "approve_large_agent_payments", "lower_agent_limit")
+    on = ("approve_first_payment", "approve_every_agent_payment", "lower_agent_limit")
     changes = {name: change for control in on for name, change in CHANGES[control].items()}
     assert _outcomes(world) == {name: SETTLED for name in PAYMENTS} | changes
 

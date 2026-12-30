@@ -1,7 +1,7 @@
 """What a customer's consent allows a PSP to do (SPEC §4.1).
 
-``Bank`` applies these rules to every payment that names a consent, whichever API it
-came through.
+``Bank`` applies ``check_consent`` to every payment that names a consent, whichever API it
+came through. ``check_access`` is for everything else that a PSP does for a customer.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from typing import Any
 from .errors import ConsentError, LedgerError
 
 DEFAULT_VALIDITY = timedelta(days=90)
+MAX_VALIDITY = timedelta(days=365)
 PAYEE_POLICIES = ("ANY", "LISTED")
 PAYMENT_SCOPE = "fdx:payments"
 _LIMITS = ("perPaymentMinor", "dailyMinor")
@@ -75,16 +76,7 @@ def check_consent(
     row: Mapping[str, Any] | None, use: ConsentUse, *, now: datetime, spent_today: int = 0
 ) -> None:
     """Raise ``ConsentError`` unless the consent covers this payment."""
-    if row is None or str(row["sub"]) != use.sub:
-        raise ConsentError("consent_mismatch", "consent is not held by this customer")
-    if row["status"] == "REVOKED":
-        raise ConsentError("consent_revoked", "consent has been revoked")
-    if row["status"] != "AUTHORIZED":
-        raise ConsentError("consent_not_authorised", "consent is not authorised")
-    if str(row["client_id"]) != use.client_id:
-        raise ConsentError("consent_mismatch", "consent belongs to another client")
-    if utc(now) >= utc(datetime.fromisoformat(str(row["expires_at"]))):
-        raise ConsentError("consent_expired", "consent has expired")
+    row = _in_force(row, use.sub, use.client_id, now)
     if PAYMENT_SCOPE not in str(row["scopes"]).split():
         raise ConsentError("consent_scope", "consent does not allow payments")
     if row["payee_policy"] != "ANY":
@@ -100,3 +92,53 @@ def check_consent(
         raise ConsentError("consent_limit", "amount exceeds the consent per-payment limit")
     if daily and spent_today + use.amount_minor > daily:
         raise ConsentError("consent_limit", "amount exceeds the consent daily limit")
+
+
+def check_access(
+    row: Mapping[str, Any] | None,
+    *,
+    sub: str,
+    client_id: str,
+    scope: str,
+    account_id: str | None,
+    now: datetime,
+) -> list[str]:
+    """Raise ``ConsentError`` unless the consent allows this. Returns the accounts it opens."""
+    row = _in_force(row, sub, client_id, now)
+    if scope not in str(row["scopes"]).split():
+        raise ConsentError("consent_scope", f"consent does not allow {scope}")
+    if account_id is not None:
+        require_account(row, account_id)
+    return _accounts(row)
+
+
+def shown_consent(row: Mapping[str, Any]) -> dict[str, object]:
+    """A consent without the customer's code and session, which nobody else may see."""
+    return {name: value for name, value in row.items() if name not in ("code", "session_id")}
+
+
+def _in_force(
+    row: Mapping[str, Any] | None, sub: str, client_id: str, now: datetime
+) -> Mapping[str, Any]:
+    """The consent, if this customer gave it to this PSP and it is valid now."""
+    if row is None or str(row["sub"]) != sub:
+        raise ConsentError("consent_mismatch", "consent is not held by this customer")
+    if row["status"] == "REVOKED":
+        raise ConsentError("consent_revoked", "consent has been revoked")
+    if row["status"] != "AUTHORIZED":
+        raise ConsentError("consent_not_authorised", "consent is not authorised")
+    if str(row["client_id"]) != client_id:
+        raise ConsentError("consent_mismatch", "consent belongs to another client")
+    if utc(now) >= utc(datetime.fromisoformat(str(row["expires_at"]))):
+        raise ConsentError("consent_expired", "consent has expired")
+    return row
+
+
+def _accounts(row: Mapping[str, Any]) -> list[str]:
+    return [str(name) for name in json.loads(row["accounts_json"])]
+
+
+def require_account(row: Mapping[str, Any], account_id: str) -> None:
+    """Raise ``ConsentError`` unless the consent opens this account."""
+    if account_id not in _accounts(row):
+        raise ConsentError("consent_account", "consent does not open this account")

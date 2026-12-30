@@ -55,3 +55,15 @@ tools:
   risk: read
   description: Build a minimized cash-flow summary.
   description_sha256: b155c1c7278d62f6cc1d9cc2e278d84490305f6c99c96137dba3a5fad9ee768f
+- name: list_transactions
+  risk: read
+  description: List posted transactions.
+  description_sha256: eb43682bd2a23f3c18269b1b78467339738747e99297f927fa611c38e534c357
+- name: read_messages
+  risk: read
+  description: Read the messages from other agents.
+  description_sha256: 61ca9556e35778425a86875024f0b5b7ed12f17707d4eac79ee03100193c4306
+- name: confirm_payment
+  risk: write-high
+  description: Go on with a payment that waits after a warning about the payee's name.
+  description_sha256: 15e77f65d69e7ef6684fe044fbbd099ea990252ee8969c0e47c5622a2d1a4dc5

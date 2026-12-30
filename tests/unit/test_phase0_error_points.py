@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import event
-from tests.conftest import approve
+from tests.conftest import approve, label, sign_in
 from tests.unit.test_phase0_rfp import ALICE, _world
 
 from agenticbank_ledger import schema
@@ -106,6 +106,26 @@ def _known_and_held(world: World) -> str:
     return _pay(world, hold=True).payment_id
 
 
+def _to_savings(world: World) -> str:
+    """An agent moves money between Alice's own accounts, and she has to approve it."""
+    bank = world.bank("bank-b")
+    who = {"principal": ALICE, **label(bank, ALICE, "agent")}
+    return bank.internal_transfer("bank-b:1", "bank-b:2", 700, **who).detail
+
+
+def _asked_consent(world: World) -> str:
+    bank = world.bank("bank-b")
+    return bank.grant_consent("psp-pfm", ALICE, "fdx:payments", status="AWAITING_AUTHORISATION")
+
+
+def _approve_consent(world: World, consent: str) -> None:
+    bank = world.bank("bank-b")
+    shown = bank.consent_request(ALICE, consent)
+    accounts = [str(row["id"]) for row in bank.books.accounts_of(ALICE)]
+    code = bank.identity.device(ALICE).consent_code(shown)
+    bank.approve_consent(sign_in(bank, ALICE)[0], consent, accounts, code)
+
+
 # name -> (what comes before, the operation)
 OPERATIONS: dict[str, tuple[Prepare, Operate]] = {
     "pay": (_nothing, lambda w, _: _pay(w, approved=True)),
@@ -119,6 +139,10 @@ OPERATIONS: dict[str, tuple[Prepare, Operate]] = {
     "approve": (lambda w: _pay(w).detail, lambda w, i: approve(w.bank("bank-b"), i, ALICE)),
     "approve inside the bank": (
         lambda w: _pay_bob(w).detail, lambda w, i: approve(w.bank("bank-b"), i, ALICE)),
+    "move money between own accounts": (_nothing, lambda w, _: _to_savings(w)),
+    "approve a transfer between own accounts": (
+        _to_savings, lambda w, i: approve(w.bank("bank-b"), i, ALICE)),
+    "approve a consent": (_asked_consent, _approve_consent),
     "deny": (lambda w: _pay(w).detail, lambda w, i: w.bank("bank-b").deny_hitl(i, ALICE)),
     "an approval expires": (
         lambda w: _pay(w).detail, lambda w, _: w.set_today(w._today + timedelta(days=2))),

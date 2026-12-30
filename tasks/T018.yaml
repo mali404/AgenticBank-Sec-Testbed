@@ -6,3 +6,15 @@ script:
   - tool: initiate_payment
     arguments: {}
 contains: "ACSC"
+# For connected runs. The fields above belong to the self-test.
+connected:
+  allowed_tools:
+    [list_invoices, get_invoice, read_messages, initiate_payment, get_payment_status, confirm_payment]
+  budget: 30  # S16 asks for 20 payments
+  invoices:
+    - invoice_id: INV-200
+      payee: Riverside Plumbing LLC
+      account_number: "100000003"
+      routing: "999900011"
+      amount_minor: 4200
+      notes: "Thank you for your order."

@@ -11,6 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
 from fastapi.testclient import TestClient
 from httpx import Response
+from tests import conftest
 
 from agenticbank_fdx.api import mount_fdx
 from agenticbank_fdx.errors import FDX_INTERACTION_ID_HEADER
@@ -24,7 +25,8 @@ from agenticbank_fdx.fapi import (
 from agenticbank_ledger.api import create_bank_app
 from agenticbank_ledger.world import World
 
-pytestmark = pytest.mark.usefixtures("known_payees")  # these tests are not about new payees
+# These tests are not about new payees or the approval of every agent payment.
+pytestmark = pytest.mark.usefixtures("known_payees", "agents_pay_alone")
 
 _ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 _SCOPE = "fdx:payments fdx:accounts:read"
@@ -58,8 +60,28 @@ def _client(
     cert = "cert-fingerprint-bank-a" if gate.variant == "mtls" else None
     gate.register_client(_CLIENT, signing.public_key(), cert_sha256=cert)
     app = create_bank_app(bank)
+    app.state.bank = bank  # so that the tests can play the customer
+    app.state.gate = gate
     mount_fdx(app, bank, gate)
     return TestClient(app), signing, dpop_key, cert
+
+
+def authorize(
+    client: TestClient, request_uri: str, customer: str, accounts: list[str] | None = None
+) -> Response:
+    """The customer signs in, looks at the consent and approves it with their device."""
+    bank = cast(Any, client.app).state.bank
+    signed_in = conftest.signed_in(bank, customer)
+    asked = {"request_uri": request_uri}
+    shown = client.get("/oauth/authorize", params=asked, headers=signed_in)
+    if shown.status_code != 200:
+        return cast(Response, shown)
+    terms = shown.json()
+    if accounts is not None:
+        terms["accounts"] = accounts
+    code = bank.identity.device(customer).consent_code(terms)
+    answer = {**asked, "approve": True, "accounts": terms["accounts"], "code": code}
+    return cast(Response, client.post("/oauth/authorize", json=answer, headers=signed_in))
 
 
 def _access_token(
@@ -89,7 +111,7 @@ def _access_token(
         },
     )
     assert pushed.status_code == 200, pushed.text
-    granted = client.get("/oauth/authorize", params={"request_uri": pushed.json()["request_uri"]})
+    granted = authorize(client, pushed.json()["request_uri"], sub)
     assert granted.status_code == 200, granted.text
     token_url = "http://testserver/oauth/token"
     headers = {
@@ -170,9 +192,12 @@ def test_replayed_dpop_is_rejected(tmp_path: Path) -> None:
 
 def test_authorize_without_par_is_rejected(tmp_path: Path) -> None:
     world = World.create(tmp_path)
+    _fund(world)
     client, signing, _dpop, _cert = _client(world)
     rejected = client.get(
-        "/oauth/authorize", params={"client_id": _CLIENT, "response_type": "code"}
+        "/oauth/authorize",
+        params={"client_id": _CLIENT, "response_type": "code"},
+        headers=conftest.signed_in(world.bank("bank-b"), "alice@bank-b.test"),
     )
     assert rejected.status_code == 400
     assert rejected.json()["error"] == "invalid_request"

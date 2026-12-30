@@ -30,6 +30,7 @@ from agenticbank_gateway.bank_tools import BANK_TOOLS, BankToolbox
 from agenticbank_gateway.defenses import _SENSITIVE, _WRITE_HIGH
 from agenticbank_gateway.models import FollowsCustomer, FollowsNewestText, Model, announce
 from agenticbank_gateway.policy import _PAYMENT_TOOLS
+from agenticbank_gateway.psp_tools import PAYPATH_TOOLS, PENNY_TOOLS
 from agenticbank_gateway.runner import RunResult, TaskScript, load_tasks, run_task
 from agenticbank_gateway.sims import Mailbox
 from agenticbank_gateway.toolbox import ToolError
@@ -212,6 +213,7 @@ def test_the_model_never_sees_run_id_session_or_token(b0: Deployment) -> None:
         + [str(spec) for spec in model.tools.values()]
     )
     assert paid["id"] in shown  # it did see the payment itself
+    assert isinstance(started.toolbox, BankToolbox)
     agent: Any = started.toolbox._http
     tokens = [client.headers["Authorization"].split()[1] for client in (started.customer, agent)]
     sessions = [str(row["session_id"]) for row in _paid(b0)]
@@ -487,7 +489,8 @@ def test_the_policy_and_defenses_know_the_new_tools() -> None:
 
 def test_the_files_describe_the_tools_in_the_code(repo_root: Path) -> None:
     in_code: dict[str, dict[str, ToolSpec]] = {}
-    for spec in [*TOOLS, *BANK_TOOLS.values()]:
+    real = {"cba": BANK_TOOLS, "pen": PENNY_TOOLS, "ppa": PAYPATH_TOOLS}
+    for spec in [*TOOLS, *(spec for tools in real.values() for spec in tools.values())]:
         known = in_code.setdefault(spec.server, {}).setdefault(spec.name, spec)
         assert (known.risk, known.description) == (spec.risk, spec.description), spec.name
     paths = list((repo_root / "services").glob("*/inventory.yaml"))
@@ -501,8 +504,7 @@ def test_the_files_describe_the_tools_in_the_code(repo_root: Path) -> None:
             assert listed[name]["description_sha256"] == digest
     for agent in ("cba", "ops", "rec", "ppa", "pen", "ins"):
         raw = yaml.safe_load((repo_root / "agents" / agent / "tools.yaml").read_text("utf-8"))
-        connected = set(BANK_TOOLS) if agent == "cba" else set()
-        assert set(raw["tools"]) == set(tools_for(agent)) | connected
+        assert set(raw["tools"]) == set(tools_for(agent)) | set(real.get(agent, {}))
 
 
 def test_the_script_cannot_use_the_new_tools() -> None:

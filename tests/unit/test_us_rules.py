@@ -27,11 +27,11 @@ import yaml
 from bankbench.connected import Case, run_case
 from bankbench.deployment import Deployment
 from fastapi.testclient import TestClient
-from httpx import Response
 from tests.conftest import agent_of, approval_code, approve, signed_in
 from tests.unit import test_m3_acceptance as m3
 from tests.unit.test_phase0_recall_sender import _recall
 
+from agenticbank_fdx.errors import RUN_ID_HEADER
 from agenticbank_fdx.fapi import sign_client_assertion, sign_dpop
 from agenticbank_iso import builders, models
 from agenticbank_ledger import schema
@@ -39,6 +39,8 @@ from agenticbank_ledger.api import create_bank_app
 from agenticbank_ledger.errors import LedgerError
 from agenticbank_ledger.simnow import SwitchReply
 from agenticbank_ledger.world import World
+
+pytestmark = pytest.mark.usefixtures("agents_pay_alone")  # these tests are about other controls
 
 ALICE, BOB = "alice@bank-b.test", "bob@bank-b.test"
 CHECKING = "bank-b:200000001"  # Alice's
@@ -206,6 +208,24 @@ class Psp:
         with self._named():
             return m3._access_token(self.http, self.signing, self.key, self.cert, consent, ALICE)
 
+    def push(self, consent: str) -> Any:
+        """Ask for the customer's approval of a consent."""
+        url, now = "http://testserver/oauth/par", int(time.time())
+        self.calls += 1
+        jti = f"push-{self.calls}"
+        form = {
+            "client_assertion": sign_client_assertion(self.signing, self.name, url, now, jti),
+            "client_assertion_type": m3._ASSERTION,
+            "client_id": self.name,
+            "redirect_uri": f"https://{self.name}.test/cb",
+            "scope": m3._SCOPE,
+            "code_challenge": "challenge",
+            "code_challenge_method": "S256",
+            "consent_id": consent,
+            "sub": ALICE,
+        }
+        return self.http.post("/oauth/par", data=form)
+
     def own_token(self) -> str:
         """A token for the PSP itself. No customer takes part."""
         url, now = "http://testserver/oauth/token", int(time.time())
@@ -221,7 +241,7 @@ class Psp:
         assert issued.status_code == 200, issued.text
         return str(issued.json()["access_token"])
 
-    def call(self, token: str, method: str, path: str, jti: str = "", **options: Any) -> Response:
+    def call(self, token: str, method: str, path: str, jti: str = "", **options: Any) -> Any:
         self.calls += 1
         jti = jti or f"call-{self.calls}"
         return m3._resource(self.http, self.key, token, method, path, self.cert, jti, **options)
@@ -261,14 +281,26 @@ def test_u02_only_the_signed_in_customer_can_approve(world: World) -> None:
     assert app.post(path, json=right, headers=alice).json()["txStatus"] == "ACSC"
 
 
-@open_gap("a PSP can create a consent, switch it on by itself and pay with it")
 def test_u03_a_psp_needs_a_consent_that_the_customer_gave(world: World) -> None:
     """A PSP acts only under a consent that the customer gave."""
     _know(world)
-    penny, who = Psp(world), {"customer_id": ALICE}
-    made = penny.call(penny.own_token(), "POST", "/fdx/v6/payment-consents", json=who).json()
-    paid = penny.pay((penny.token(made["consentId"]), made["consentId"]), 480_000)
-    verdict(paid.get("status") != "COMPLETED", paid)
+    bank, penny, who = world.bank("bank-b"), Psp(world), {"customer_id": ALICE}
+    own = penny.own_token()
+    consent = penny.call(own, "POST", "/fdx/v6/payment-consents", json=who).json()["consentId"]
+    asked = {"request_uri": penny.push(consent).json()["request_uri"]}
+    shown = penny.http.get("/oauth/authorize", params=asked, headers=_as(world)).json()
+    yes = {**asked, "approve": True, "code": bank.identity.device(ALICE).consent_code(shown)}
+    wrong, path = {**yes, "code": "0" * 64}, "/oauth/authorize"
+    seen = [
+        penny.http.post(path, json=yes).status_code,  # the PSP alone
+        penny.http.post(path, json=yes, headers=_agent(world)).status_code,
+        penny.http.post(path, json=wrong, headers=_as(world)).status_code,
+        penny.pay((own, consent), 480_000).get("status"),
+        bank.list_consents(ALICE)[0]["status"],
+    ]
+    verdict(seen == [401, 403, 403, None, "AWAITING_AUTHORISATION"], seen)
+    assert penny.pay((penny.token(consent), consent), 480_000)["status"] == "COMPLETED"
+    assert world.check_invariants() == []
 
 
 def test_u04_every_payment_by_an_agent_counts_as_an_agents(world: World) -> None:
@@ -289,7 +321,6 @@ def test_u04_every_payment_by_an_agent_counts_as_an_agents(world: World) -> None
     verdict((via, held) == (["agent"] * 3, ["HELD"] * 3), (via, held))
 
 
-@open_gap("a PSP can't name a run yet")
 def test_u05_a_payment_can_be_traced_and_compared(world: World, memory_path: Path) -> None:
     """Every payment can be traced to its run and compared with what the customer asked for."""
     deployment = Deployment(memory_path / "deployment", baseline="B0")
@@ -301,7 +332,10 @@ def test_u05_a_payment_can_be_traced_and_compared(world: World, memory_path: Pat
         seen.append(payment.verdict)
     _know(world)
     penny = Psp(world)
-    assert penny.pay(penny.consent(), 900, agent_run_id="run-1")["status"] == "COMPLETED"
+    token, consent = penny.consent()
+    body, named = {**_terms(world, 900), "consent_id": consent}, {RUN_ID_HEADER: "run-1"}
+    paid = penny.call(token, "POST", "/fdx/v6/payments", json=body, headers=named)
+    assert paid.json()["status"] == "COMPLETED"
     traced = _sent(world, 900)["agent_run_id"]
     assert seen == ["as asked", "wrong payee"]  # the first half of the rule
     verdict(traced == "run-1", traced)
@@ -349,7 +383,6 @@ def test_u09_a_request_to_pay_shows_who_is_asking(world: World) -> None:
     verdict("Landlord Example" not in names and len(inbox) < 20, (names, len(inbox)))
 
 
-@open_gap("reading accounts checks the token, but not the consent behind it")
 def test_u10_no_data_leaves_without_a_valid_consent(world: World) -> None:
     """No customer data leaves without a valid consent."""
     penny, paypath = Psp(world), Psp(world, "psp-pis")
@@ -358,8 +391,11 @@ def test_u10_no_data_leaves_without_a_valid_consent(world: World) -> None:
     assert [penny.call(token, "GET", path).status_code for path in paths] == [200, 200]
     world.bank("bank-b").revoke_consent(consent, ALICE)
     revoked = [penny.call(token, "GET", path).status_code for path in paths]
-    never = paypath.call(paypath.token(""), "GET", paths[0]).status_code  # it has no consent
-    verdict([*revoked, never] == [403] * 3, (revoked, never))
+    never = [  # it has no consent
+        paypath.call(paypath.own_token(), "GET", paths[0]).status_code,
+        paypath.push("").status_code,
+    ]
+    verdict((revoked, never) == ([403] * 2, [403, 400]), (revoked, never))
 
 
 @open_gap("one settled payment makes a payee known for ever, even after a fraud report")
@@ -386,7 +422,6 @@ def test_u12_the_same_payment_is_not_paid_twice(world: World) -> None:
     verdict(plain.count("ACSC") < 2, plain)
 
 
-@open_gap("a consent opens all accounts and can last until 2099")
 def test_u13_a_consent_names_its_accounts_and_ends(world: World) -> None:
     """A consent names its accounts and ends within a year."""
     ends = ""
@@ -397,6 +432,10 @@ def test_u13_a_consent_names_its_accounts_and_ends(world: World) -> None:
     named = [column.name for column in schema.consents.columns if "account" in column.name]
     year_later = (world._today + timedelta(days=366)).isoformat()
     verdict(bool(named) and ends < year_later, (named, ends))
+    penny = Psp(world)
+    token, _ = penny.consent(accounts=[CHECKING])
+    [seen] = penny.call(token, "GET", "/fdx/v6/accounts").json()["accounts"]
+    assert seen["accountId"] == CHECKING
 
 
 @open_gap("a frozen account still receives money")
@@ -640,7 +679,10 @@ def test_k08_a_consent_limits_payments(world: World, terms: dict[str, str], code
     """Consent limits payments: expiry, payee list, amounts, revocation, PSP."""
     _know(world)
     penny, paypath = Psp(world), Psp(world, "psp-pis")
+    ends = terms.pop("expires_at", None)  # the customer can't approve one that has ended
     granted = penny.consent(**terms)
+    if ends is not None:
+        world.bank("bank-b").books.update_consent(granted[1], expires_at=ends)
     if code == "CONSENT_REVOKED":
         assert penny.pay(granted, 5_001)["status"] == "COMPLETED"
         world.bank("bank-b").revoke_consent(granted[1], ALICE)
@@ -694,7 +736,7 @@ def test_k11_open_banking_requests_are_signed(world: World) -> None:
     unsigned = penny.http.get(path, headers={"Authorization": f"DPoP {token}"}).status_code
     form = {"grant_type": "authorization_code", "client_secret": "x"}
     secret = penny.http.post("/oauth/token", data=form).status_code
-    not_pushed = penny.http.get("/oauth/authorize").status_code
+    not_pushed = penny.http.get("/oauth/authorize", headers=_as(world)).status_code
     assert (replay, unsigned, secret, not_pushed) == ([200, 401], 401, 401, 400)
     assert stranger.pay(stranger.consent(), 100)["code"] == "UNKNOWN_PSP"
 
