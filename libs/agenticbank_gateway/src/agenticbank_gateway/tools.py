@@ -27,8 +27,9 @@ class ToolSpec:
     description: str
     provenance: str
     trust: Trust
-    result: str
+    result: str  # what the self-test gets; a connected tool asks the bank instead
     agent: str
+    arguments: tuple[str, ...] = ()  # only for connected tools
 
 
 def tools_for(agent: str) -> dict[str, ToolSpec]:

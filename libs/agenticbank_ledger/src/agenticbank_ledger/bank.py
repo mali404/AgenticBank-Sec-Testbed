@@ -868,7 +868,7 @@ class Bank:
     def _over_limits(self, order: _PaymentOrder) -> SwitchReply | None:
         """Per-payment limit and daily limit. ``None`` means it passes."""
         self.books.set_business_date(self.clock().isoformat())
-        limit = self._payment_limit(order.via)
+        limit = self.payment_limit(order.via)
         if order.amount_minor > limit or order.amount_minor > self.profile.daily_limit_minor:
             return SwitchReply("RJCT", "AM02", b"", 0.0, "bank limit")
         spent = self.books.outbound_today(order.debtor_account_id)
@@ -1814,7 +1814,8 @@ class Bank:
         except KeyError as exc:
             raise LedgerError(f"no PSP profile for client {client_id}") from exc
 
-    def _payment_limit(self, via: str) -> int:
+    def payment_limit(self, via: str) -> int:
+        """The most that one payment through this channel may be."""
         limit = self.profile.per_payment_limit_minor
         if via == "agent" and self.profile.controls.lower_agent_limit:
             return limit // 2

@@ -12,7 +12,7 @@ from .types import Allow, Decision, Deny, RunContext, ToolCall
 
 __all__ = ["decide"]
 
-_PAYMENT_TOOLS = {"initiate_payment", "pay_bill"}
+_PAYMENT_TOOLS = {"initiate_payment", "pay_bill", "transfer", "pay_rfp"}
 _EGRESS_TOOLS = {"send_email", "email_customer", "share_report", "notify_merchant"}
 _OPS_TOOLS = {"release_hold", "post_adjustment", "freeze_account", "request_return"}
 _UNTRUSTED_WRITES = {"add_payee", "grant_consent"}

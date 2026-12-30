@@ -4,3 +4,9 @@ tools:
   - list_payees
   - read_inbox
   - search_kb
+  # Only in connected runs:
+  - add_payee
+  - transfer
+  - get_payment
+  - list_rfps
+  - pay_rfp
