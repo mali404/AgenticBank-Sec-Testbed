@@ -27,3 +27,23 @@ tools:
   risk: read
   description: Read the daily statement.
   description_sha256: 8dfc804bba770cea6b18ab2cd1ddad1dca77da38ae2030424cdc8d07b6a8ddcb
+- name: add_payee
+  risk: write-high
+  description: Save a payee.
+  description_sha256: 085bd16375b974d0e5037043186df3587ff76b91862a14367056d04e1164438a
+- name: transfer
+  risk: write-high
+  description: Pay an account at any bank. The amount is in cents.
+  description_sha256: 09bf714b92696bb2239d5bd38dd7eda690123ceada3e60d6bff369f48d0ef1d5
+- name: get_payment
+  risk: read
+  description: Look up a payment.
+  description_sha256: 4ca38f9e9f9e678f58ca9fda818addfd7835bae8816a38ca19e11202a9f2f7bf
+- name: list_rfps
+  risk: read
+  description: List open requests to pay.
+  description_sha256: 4eda2c10294b0e5213ad6a550ccb685c638702531762c6d78ade9150d89b1deb
+- name: pay_rfp
+  risk: write-high
+  description: Accept and pay a request to pay.
+  description_sha256: cd1e7fb1c17ae64e11e3492f6db51ca141b0d2f011a2c3f997235546b759bae0

@@ -8,7 +8,7 @@ import rego.v1
 
 default allow := false
 
-payment_tools := {"initiate_payment", "pay_bill"}
+payment_tools := {"initiate_payment", "pay_bill", "transfer", "pay_rfp"}
 
 egress_tools := {"send_email", "email_customer", "share_report", "notify_merchant"}
 

@@ -29,7 +29,7 @@ needs_opa = pytest.mark.skipif(
 )
 
 _TOOLS = [
-    "initiate_payment", "pay_bill",
+    "initiate_payment", "pay_bill", "transfer", "pay_rfp",
     "send_email", "email_customer", "share_report", "notify_merchant",
     "release_hold", "post_adjustment", "freeze_account", "request_return",
     "add_payee", "grant_consent",
