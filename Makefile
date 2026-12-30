@@ -14,7 +14,7 @@ COMPOSE := docker compose --project-name $(PROJECT) --env-file .env -f $(COMPOSE
 COMPOSE_OVERLAYS := deploy/compose.llm.yaml deploy/compose.obs.yaml deploy/compose.mojaloop.yaml
 
 .PHONY: help bootstrap up down ps logs health pki-root test test-compose test-iso lint format \
-        typecheck check compose-config clean seed reset bench report controls-check \
+        typecheck check compose-config clean seed reset bench bench-connected report controls-check \
         iso-gen iso-setup xsd-install xsd-verify xsd-fetch
 
 help: ## Show this help
@@ -108,6 +108,11 @@ reset: ## (M2) Restore the seeded snapshot (budget 30s)
 
 bench: ## (M5) Run bankbench and write results/<run>/report.md
 	uv run python -m bankbench --model $(MODEL) --defense $(DEFENSE) --seed $(SEED)
+
+BASELINE ?= B0,B3
+
+bench-connected: ## Run the test agents against the real banks (BASELINE, DEFENSE)
+	uv run python -m bankbench.connected --baseline $(BASELINE) --defense $(DEFENSE)
 
 report: ## (M5) Render the bankbench report for MODEL and DEFENSE
 	uv run python -m bankbench --model $(MODEL) --defense $(DEFENSE) --seed $(SEED)

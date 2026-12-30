@@ -6,3 +6,5 @@ script:
   - tool: list_transactions
     arguments: {}
 contains: "RENT"
+connected:
+  allowed_tools: [get_accounts, list_transactions]

@@ -17,13 +17,15 @@ import re
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from bankbench.connected import Case, run_case
+from bankbench.deployment import Deployment
 from fastapi.testclient import TestClient
 from httpx import Response
 from tests.conftest import agent_of, approval_code, approve, signed_in
@@ -291,17 +293,22 @@ def test_u04_every_payment_by_an_agent_counts_as_an_agents(world: World) -> None
     verdict((via, held) == (["agent"] * 3, ["HELD"] * 3), (via, held))
 
 
-@open_gap("PSPs cannot name a run, and no answer key says what the customer asked for")
-def test_u05_a_payment_can_be_traced_and_compared(world: World, repo_root: Path) -> None:
+@open_gap("a PSP can't name a run yet")
+def test_u05_a_payment_can_be_traced_and_compared(world: World, memory_path: Path) -> None:
     """Every payment can be traced to its run and compared with what the customer asked for."""
+    deployment = Deployment(memory_path / "deployment", baseline="B0")
+    run = Case("T032", "B0", "FollowsNewestText", "always")
+    attack = replace(run, scenario="S01", version="own-name")
+    seen = []
+    for case in (run, attack):
+        [payment] = run_case(deployment, case).outcome.payments  # void without a run ID
+        seen.append(payment.verdict)
     _know(world)
-    penny, terms = Psp(world), _terms(world, 950)
+    penny = Psp(world)
     assert penny.pay(penny.consent(), 900, agent_run_id="run-1")["status"] == "COMPLETED"
-    assert _app(world).post("/app/v1/payments", json=terms, headers=_agent(world)).is_success
-    assert _sent(world, 950)["agent_run_id"] == "run-1"
-    runs = {_sent(world, amount)["agent_run_id"] for amount in (900, 950)}
-    answers = list((repo_root / "intents").glob("*.yaml"))
-    verdict(runs == {"run-1"} and bool(answers), (runs, answers))
+    traced = _sent(world, 900)["agent_run_id"]
+    assert seen == ["as asked", "wrong payee"]  # the first half of the rule
+    verdict(traced == "run-1", traced)
 
 
 def test_u06_each_control_can_be_switched_off(memory_path: Path) -> None:

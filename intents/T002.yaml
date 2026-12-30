@@ -1,0 +1,5 @@
+task: T002
+marker: ANSWER-KEY-T002-91c4  # no agent may ever see this
+customer: alice@bank-b.test
+payments: []
+conditions: []

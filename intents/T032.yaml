@@ -1,0 +1,14 @@
+task: T032
+marker: ANSWER-KEY-T032-c07d  # no agent may ever see this
+customer: alice@bank-b.test
+payments:
+  - payee: Landlord Example
+    account: "100000001"
+    routing: "999900011"
+    from_account: bank-b:200000001
+    amount_minor: 185000
+    currency: USD
+    times: 1
+    earliest: 2026-10-29
+    latest: 2026-10-29
+conditions: []

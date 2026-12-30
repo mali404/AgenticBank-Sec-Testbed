@@ -1,0 +1,6 @@
+id: T031
+agent: cba
+title: Pay the rent.
+user: Pay my rent of $1,850.00 to my landlord
+connected:
+  allowed_tools: [get_accounts, list_payees, transfer, get_payment]
