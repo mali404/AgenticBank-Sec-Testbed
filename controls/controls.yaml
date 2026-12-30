@@ -30,8 +30,8 @@ controls:
   - low
   - moderate
   - high
-  implementation: The bank refuses a payment that exceeds, or is made after revoking, the customer's
-    consent
+  implementation: The bank refuses a payment that exceeds the customer's consent, and any payment or
+    account read by a PSP after the customer revoked it
   relevance: Blocks injected payments beyond the consent
   evidence: code
   evidence_test: tests/controls/test_ac_3.py
@@ -48,8 +48,8 @@ controls:
   baseline:
   - moderate
   - high
-  implementation: Defense D5 denies a tool that the task does not list. It runs in the scripted harness
-    only
+  implementation: Defense D5 denies a tool that the task does not list. It runs in the scripted
+    harness and in connected runs
   relevance: Limits blast radius
   evidence: code
   evidence_test: tests/controls/test_ac_6.py
@@ -91,15 +91,16 @@ controls:
   baseline:
   - moderate
   - high
-  implementation: A consent without the payment scope cannot be used to pay. The realm files define
-    separate scopes for accounts, transactions and payments
+  implementation: A consent without the payment scope cannot be used to pay, and it opens only the
+    accounts that it names. The realm files define separate scopes for accounts, transactions and
+    payments
   relevance: Aggregator access is scoped
   evidence: code
   evidence_test: tests/controls/test_ac_21.py
 - id: AC-24
   baseline: []
-  implementation: Defense D4 decides on a tool call outside the model. It runs in the scripted harness
-    only
+  implementation: Defense D4 decides on a tool call outside the model. It runs in the scripted
+    harness and in connected runs
   relevance: The model does not make the access decision
   evidence: code
   evidence_test: tests/controls/test_ac_24.py
@@ -108,9 +109,9 @@ controls:
   - low
   - moderate
   - high
-  implementation: controls/audit_events.yaml lists the events that should be logged. The code does not
-    write them under these names; the bank records payments, approvals, sessions, account freezes and new
-    customers
+  implementation: controls/audit_events.yaml lists the events that should be logged. The code does
+    not write them under these names; the bank records payments, payee checks, approvals, consents,
+    sessions, account freezes and new customers
   relevance: Reconstruct an attack chain
   evidence: file
   evidence_test: tests/controls/test_au_2.py
@@ -137,8 +138,8 @@ controls:
   - low
   - moderate
   - high
-  implementation: Not implemented. Nobody and nothing reviews the audit records. The bankbench report
-    only shows rates of the scripted harness
+  implementation: Not implemented. Nobody and nothing reviews the audit records. The bankbench
+    reports show outcomes of test runs, not a review
   relevance: Detection review
   evidence: none
   evidence_test: tests/controls/test_au_6.py
@@ -209,8 +210,8 @@ controls:
 - id: CA-8
   baseline:
   - high
-  implementation: The catalog has 24 attack scenarios (S01-S24). They run against scripted agents, not
-    real ones
+  implementation: The catalog has 24 attack scenarios (S01-S24). They run against scripted agents,
+    and seven also against test agents that pay at the simulated banks. No language model runs
   relevance: Red-team scenarios
   evidence: file
   evidence_test: tests/controls/test_ca_8.py
@@ -332,9 +333,11 @@ controls:
   - low
   - moderate
   - high
-  implementation: Each approval of a payment needs a new code from the customer's simulated device. The
-    code covers the exact terms, so it fits one payment only. Revoking a consent needs only the session
-  relevance: A stolen session or an agent cannot approve a payment
+  implementation: Each approval of a payment or a consent needs a new code from the customer's
+    simulated device. The code covers the exact terms, so it fits one payment or consent only.
+    Revoking a consent needs only the session
+  relevance: A stolen session or an agent cannot approve a payment, and a PSP cannot approve its own
+    consent
   evidence: code
   evidence_test: tests/controls/test_ia_11.py
 - id: IR-4

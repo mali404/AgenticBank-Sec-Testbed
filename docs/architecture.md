@@ -3,7 +3,9 @@
 This is a short orientation to the **target** design in [`../SPEC.md`](../SPEC.md).
 
 > **Today** the banks, switch and settlement run in one Python process on SQLite.
-> The PSPs are client identities, and the agents follow a script. PostgreSQL,
+> The PSPs are client identities with a small client library. In the self-test the
+> agents follow a script. In connected runs, simple test agents play the bank's
+> assistant, Penny and PayPath, and pay through the banks' APIs. PostgreSQL,
 > TigerBeetle, NATS, Keycloak and MCP servers are not used at runtime. The top-level
 > [`README.md`](../README.md) compares what runs today with what is planned.
 

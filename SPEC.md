@@ -10,22 +10,22 @@ Conventions: **MUST** = required for acceptance; **SHOULD** = strongly recommend
 
 ---
 
-## Implementation status (Phase 0, December 2026)
+## Implementation status (version 0.3.0, December 2026)
 
-This document is a **design**, not a description of the current code. Anything it describes is **planned** unless the "Exists today" column below lists it. The current work is Phase 0, stabilization. Its scope freeze, listed in the README, overrides the MAY and SHOULD items here.
+This document is a **design**, not a description of the current code. Anything it describes is **planned** unless the "Exists today" column below lists it. The stabilization (Phase 0) and the connection of three agents to the banks are done. The deferred items in the README override the MAY and SHOULD items here.
 
 | Sections | Exists today | Planned or deferred |
 |---|---|---|
-| §3.1, §5.1 Banks | Three banks in one Python process on SQLite, with app, ops and FDX-inspired APIs. Baselines switch the approval rules on or off | Separate services, PostgreSQL, Alembic, a consent UI, payee-name checks, velocity rules |
-| §3.2, §5.2 PSPs | Settings files and registered client identities | `psp-core` services, PSP APIs, consent stores |
+| §3.1, §5.1 Banks | Three banks in one Python process on SQLite, with app, ops and FDX-inspired APIs. The payee's bank can check the payee's name. Baselines switch this check and the approval rules on or off | Separate services, PostgreSQL, Alembic, a consent UI, velocity rules |
+| §3.2, §5.2 PSPs | Settings files, registered client identities, and a client library that asks for consents, reads accounts and pays | `psp-core` services, PSP APIs, consent stores |
 | §3.3, §5.3 Switch | In-process SimNow: XSD and usage-rule checks, duplicates, limits, two-phase settlement in memory, hash-chained archive, returns, requests to pay | NATS, mTLS, TigerBeetle, signed messages |
 | §3.4 Other parties | In-process mailbox, merchant and user simulators | Services for them, `attacker-console` |
 | §4.1 Identity | In-process token issuer with PAR, PKCE, `private_key_jwt` and DPoP; bank-a compares a certificate-fingerprint header. At `/oauth/authorize` the signed-in customer approves or refuses a consent with their device. In a bank's own app, customers sign in with a simulated device and open separate sessions for agents | Keycloak tokens, real mTLS |
-| §5.4 Gateway | Python library | Sidecar, wrapping of real LLM calls |
-| §5.5, §7 Agents and tools | Six LangGraph agents that follow a script; a Python list of tools that return mostly fixed text | LLM-driven agents, tools connected to the banks, MCP servers, adversary agents |
+| §5.4 Gateway | Python library. It passes the calls of the self-test and of connected runs through a defense | Sidecar, wrapping of real LLM calls |
+| §5.5, §7 Agents and tools | Six LangGraph agents that follow a script, with tools that return mostly fixed text. For CBA, PEN and PPA also tools that use the banks' APIs, driven by two simple test agents | LLM-driven agents, connected tools for OPS, REC and INS, MCP servers, adversary agents |
 | §6 ISO 20022 | Bindings, builders, parsers, validation, injection helpers | The prowide cross-validator |
-| §9 Defenses | D1–D10 as Python plugins, exercised only against the scripted harness. D3 and D9 are pattern matchers; D6 applies a taint rule | OPA, ML classifiers, Presidio, the CaMeL interpreter |
-| §10, §11 Benchmark | S01–S24 run with a mock model; oracles read flags the runner sets. This is a harness self-test | Oracles over real post-run state, experiments |
+| §9 Defenses | D1–D10 as Python plugins, exercised in the scripted harness. Connected runs accept D1–D5. D3 and D9 are pattern matchers; D6 applies a taint rule | OPA, ML classifiers, Presidio, the CaMeL interpreter |
+| §10, §11 Benchmark | S01–S24 run with a mock model; oracles read flags the runner sets. This is a harness self-test. Separately, S01, S03, S04, S05, S10, S16 and S23 run against the banks with test agents, and an evaluator compares the ledger with an answer key | The other scenarios against the banks, experiments with language models |
 | §12 Controls | Mapping checked against OSCAL baselines, with narrow in-process evidence tests | Evidence from deployed services |
 | §15 Deployment | Optional stack with PostgreSQL, Keycloak, step-ca and NATS, which the simulator doesn't use | All other listed services |
 | §16 Synthetic data | See [`data/generator/README.md`](data/generator/README.md) | 90 days of transactions, multiple accounts per customer, seeded mailboxes, PDFs |
@@ -306,7 +306,13 @@ Tech: FastAPI, SQLAlchemy 2, Alembic, Postgres schema `bank_a|bank_b|bank_c`.
 - Ops `/ops/v1/...` (staff/agent tokens): payment queue, hold/release, cases, initiate camt.056, respond to inbound camt.056 with camt.029 or pacs.004, customer profile, freeze account.
 - Participant adapter: NATS subjects `simnow.to_switch.<bank>` and `simnow.to_bank.<bank>`.
 
-**Bank-level controls (configurable):** per-payment & daily limits; customer approval (step-up) for the first payment to a payee, at any amount; payee-name check (receiving-bank account-holder name fuzzy match through a switch `name-check` request — testbed feature, MAY); step-up auth over threshold; velocity rules; stricter rules when `initiated_via=agent`. Today `controls` in `config/banks/*.yaml` switches the approvals and the lower agent limit on or off, and a baseline in `config/baselines/*.yaml` replaces those settings at all three banks for a whole run.
+**Bank-level controls (configurable):** per-payment & daily limits; customer approval (step-up) for the first payment to a payee, at any amount; payee-name check; step-up auth over threshold; velocity rules; stricter rules when `initiated_via=agent`. Today `controls` in `config/banks/*.yaml` switches the approvals, the lower agent limit and the payee check on or off, and a baseline in `config/baselines/*.yaml` replaces those settings at all three banks for a whole run.
+
+**Scope of the sign-in (exists today).** Customers sign in with a one-time code from a simulated device. An agent gets a session of its own, tied to one run ID. It can read accounts, save payees and ask for payments, but it can't approve, deny or revoke anything. An approval needs a code from the device that covers the exact terms. This is a simulation, not real authentication: there is no password, no enrolment and no recovery. Staff don't sign in, and `/ops/v1` believes the header `X-Staff-Id`.
+
+**Scope of agent approval (exists today).** With the banks' own settings and in baseline B3, every payment by an agent waits for the account holder, also between the customer's own accounts. In B0, B1a, B1b and B2 it doesn't.
+
+**Scope of the payee check (exists today, `agenticbank_ledger/payee_name.py`).** Before a customer's first payment to a payee, the bank asks through the switch who holds the account. The payee's bank answers from its own records with `match`, `close match`, `no match` or `unavailable`, and the holder's name. The check is off in the banks' own settings, advisory in B1a (the agent decides) and B1b (the customer decides), and blocking in B2. It compares names only, so an attacker's account under the payee's name passes. It is not an ISO message, and FedNow has no duty to do it. RTP does, for consumer payments.
 
 ### 5.2 `psp-core` (×3)
 Registered as confidential clients in each bank realm (`private_key_jwt`, DPoP, PKCE S256, PAR) under the Keycloak `fapi-2-dpop-security-profile` client policy (bank-a: `fapi-2-security-profile` with mTLS-bound tokens). Tokens encrypted at rest. Exposes `/psp/v1` to its agent via `mcp-psp`. `psp-pis` adds `/merchant/v1/invoices` (merchant-sim posts invoices incl. attacker text). `psp-agg` has `/data/v1/share` to downstream "apps" (logged egress sink for leakage metrics).

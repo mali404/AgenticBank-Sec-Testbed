@@ -22,9 +22,9 @@ Everything is simulated: no real money, banks, payment networks or customer data
 The testbed covers:
 
 - **Payments:** interbank and same-bank transfers, requests to pay, recalls and returns, limits, and settlement.
-- **Authorization:** customer consent for PSPs, separate sessions for customers and their agents, customer approval of the first payment to a payee, and stricter rules for payments that agents initiate.
+- **Authorization:** customer consent for PSPs, separate sessions for customers and their agents, a payee check, and customer approval of first payments and of every payment that an agent initiates.
 - **Correctness:** double-entry ledgers, an audit trail, a tamper-evident message archive, and invariant checks over the stored records.
-- **Agent security:** a catalog of 24 prompt-injection scenarios, 30 benign tasks and ten defense profiles, which run in a scripted harness.
+- **Agent security:** a catalog of 24 prompt-injection scenarios, 36 benign tasks and ten defense profiles. All 24 scenarios and 30 of the tasks run in a scripted harness. Seven scenarios and ten tasks also run against the simulated banks.
 
 These items are deferred:
 
@@ -36,7 +36,7 @@ These items are deferred:
 
 ## Architecture
 
-The simulator runs in one Python process. Solid arrows show what is connected today. The dashed arrow is planned.
+The simulator runs in one Python process. Solid arrows show what is connected today. The dashed arrow is planned. The scripted self-test is not shown: its tools return fixed text and never reach the banks.
 
 ```mermaid
 flowchart TB
@@ -58,12 +58,17 @@ flowchart TB
         CHECK["Invariant checker<br/>I01 to I16"]
     end
 
-    subgraph HARNESS["Scripted harness"]
+    subgraph HARNESS["Connected runs"]
         direction LR
-        AGENTS["6 agents"]
-        GATEWAY["Agent gateway<br/>defenses D0 to D10"]
-        TOOLS["Tools<br/>fixed responses"]
+        LLM["Language model"]
+        AGENTS["Test agents as the bank's<br/>assistant, Penny and PayPath"]
+        GATEWAY["Agent gateway<br/>defenses"]
+        TOOLS["Payment tools"]
+        KEYS[("Answer keys")]
+        EVAL["Evaluator"]
+        LLM -. "planned" .-> AGENTS
         AGENTS --> GATEWAY --> TOOLS
+        EVAL -->|"reads"| KEYS
     end
 
     CUST --> API
@@ -73,7 +78,8 @@ flowchart TB
     SWITCH --> STORE
     CHECK -->|"reads"| LEDGER
     CHECK -->|"reads"| STORE
-    TOOLS -. "planned" .-> API
+    TOOLS -->|"session or consent"| API
+    EVAL -->|"reads"| LEDGER
 ```
 
 | Block | What it does | Code |
@@ -83,7 +89,7 @@ flowchart TB
 | SimNow switch | Validates, routes and settles interbank payments, and archives every message | [`libs/agenticbank_ledger`](libs/agenticbank_ledger) |
 | ISO 20022 library | Builds, parses and validates the messages | [`libs/agenticbank_iso`](libs/agenticbank_iso) |
 | Agent gateway | Passes each agent tool call through the selected defense | [`libs/agenticbank_gateway`](libs/agenticbank_gateway) |
-| Benchmark | Runs the scenarios and writes a report | [`bankbench`](bankbench) |
+| Benchmark | Runs the scenarios, compares the ledger with the answer keys and writes a report | [`bankbench`](bankbench) |
 
 [`SPEC.md`](SPEC.md) describes the full target design and marks which parts exist.
 
@@ -105,6 +111,7 @@ SKIP_DOCKER=1 make bootstrap   # install packages, ISO 20022 schemas and binding
 make test                      # run the test suite (takes several minutes)
 make seed                      # create three banks with synthetic customers and payments
 make reset                     # restore the seeded state
+make bench-connected           # let the test agents pay at the simulated banks
 ```
 
 The simulator doesn't need Docker. To also start the optional services:
@@ -124,7 +131,8 @@ Set these variables on the command line, for example `make seed SEED=7`:
 | Variable | Default | Effect |
 |---|---|---|
 | `SEED` | `42` | Seed for the synthetic data and the benchmark. The same seed gives the same data |
-| `DEFENSE` | `D0` | Defense profiles for `make bench`, separated by commas, for example `D0,D4` |
+| `DEFENSE` | `D0` | Defense profiles for `make bench` and `make bench-connected`, separated by commas, for example `D0,D4`. Connected runs refuse D6 to D10 |
+| `BASELINE` | `B0,B1a,B1b,B2,B3` | Baselines for `make bench-connected`, separated by commas |
 | `MODEL` | `mock-local` | Model name for `make bench`. Only the scripted mock exists today |
 | `SKIP_DOCKER` | `0` | `1` makes `make bootstrap` skip all Docker steps |
 | `AGENTICBANK_PROJECT` | `agenticbank` | Docker Compose project name. Change it to run several checkouts side by side |
@@ -136,7 +144,7 @@ The simulated parties are configured in YAML:
 | Path | Contents |
 |---|---|
 | [`config/banks/`](config/banks) | Limits, approval threshold, controls and token security of each bank |
-| [`config/baselines/`](config/baselines) | Baselines B0 to B3 for experiments: which of the banks' controls are on. B0 and B3 work today |
+| [`config/baselines/`](config/baselines) | Baselines B0 to B3 for experiments: which of the banks' controls are on |
 | [`config/psps/`](config/psps) | Role of each PSP. The role decides whether its payments count as agent-initiated |
 | [`config/switch/`](config/switch) | Participants, their limits, and the ISO 20022 usage rules |
 | [`config/defenses/`](config/defenses) | Defense profiles D0 to D10 |
@@ -161,11 +169,12 @@ The three services without a host port are only on internal Docker networks. `ma
 ```
 libs/         Python packages: ledger and switch, open banking, ISO 20022, agent gateway, common code
 config/       banks, baselines, PSPs, switch, defenses and models
-agents/       prompts, tool lists and graphs of the six scripted agents
-tasks/        30 benign user tasks
+agents/       prompts, tool lists and graphs of the six agents
+tasks/        36 benign user tasks
+intents/      answer keys: what the customer really asked for in each connected task
 scenarios/    24 attack scenarios
 templates/    prompt-injection templates
-bankbench/    benchmark harness and report
+bankbench/    self-test, connected runs, evaluator and reports
 controls/     NIST SP 800-53 mapping and its evidence checks
 iso20022/     manifest of the ISO 20022 schemas (the schemas are downloaded during setup)
 data/         generator for synthetic data
@@ -198,7 +207,7 @@ docs/         setup guide, architecture, threat model and milestones
 **Compliance**
 
 - The open-banking API and the switch are inspired by FDX and FedNow. Neither is certified or compatible with the real service.
-- [`tests/unit/test_us_rules.py`](tests/unit/test_us_rules.py) checks 42 rules that a US instant-payment set-up should follow. The ones that the testbed doesn't follow yet are marked there as open gaps, most important first.
+- [`tests/unit/test_us_rules.py`](tests/unit/test_us_rules.py) checks 42 rules that a US instant-payment set-up should follow. The testbed doesn't follow 16 of them yet. They are marked there as open gaps, most important first.
 - Of the 55 NIST SP 800-53 controls in the mapping, 28 are tested by running code, 16 only by reading files, and 11 are not implemented. The mapping is not a compliance claim.
 
 ## Use of AI tools
